@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>PDF Quiz Studio — Tạo & Tùy Biến Đề Trắc Nghiệm Từ PDF</title>
+  <title>PDF Quiz Studio v1.1 — Tạo & Tùy Biến Đề Trắc Nghiệm Từ PDF</title>
   <meta name="theme-color" content="#0f172a">
   <meta name="description" content="Web app nhẹ chạy trên GitHub Pages giúp trích xuất PDF, tùy biến chuẩn đề trắc nghiệm khoa học, ôn tập và xuất đề thi.">
   <link rel="manifest" href="manifest.json">
@@ -169,6 +169,10 @@
           <!-- Panel Mode 1: Gemini API -->
           <div id="mode-api" class="mode-panel active">
             <div class="api-note" id="apiKeyNotice"></div>
+            <label class="chk" style="margin-bottom:7px">
+              <input type="checkbox" id="optAutoBatch" checked>
+              Tự động chia đợt sinh đề (10–12 câu/đợt) khi PDF dài hoặc tạo nhiều câu — chống cắt cụt JSON &amp; quá tải token
+            </label>
             <label class="chk" style="margin-bottom:10px">
               <input type="checkbox" id="sendRawPdf">
               Gửi thẳng file PDF gốc (Multimodal) — bật mục này nếu PDF là <b>bản scan ảnh / nhiều bảng biểu</b>
@@ -346,12 +350,16 @@
       </label>
       <label class="field">
         <span>Model Gemini</span>
-        <select id="apiModelSelect">
-          <option value="gemini-2.5-flash" selected>gemini-2.5-flash (Nhanh, hỗ trợ PDF dài, tiết kiệm)</option>
-          <option value="gemini-2.5-pro">gemini-2.5-pro (Suy luận sâu, câu hỏi chuyên ngành khó)</option>
-          <option value="gemini-2.0-flash">gemini-2.0-flash (Dự phòng ổn định)</option>
-          <option value="custom">Tự nhập tên model khác...</option>
-        </select>
+        <div class="row-gap">
+          <select id="apiModelSelect" style="flex:1">
+            <option value="gemini-3.5-flash-lite" selected>gemini-3.5-flash-lite (Mới nhất · Nhanh, tiết kiệm)</option>
+            <option value="gemini-3.5-flash">gemini-3.5-flash (Cân bằng tốc độ &amp; độ sâu)</option>
+            <option value="gemini-3.5-pro">gemini-3.5-pro (Suy luận chuyên sâu, câu hỏi khó)</option>
+            <option value="custom">Tự nhập tên model khác...</option>
+          </select>
+          <button id="btnFetchModels" type="button" class="btn-secondary sm" title="Lấy danh sách model đang hoạt động từ API Key của bạn">🔄 Quét model</button>
+        </div>
+        <span id="modelFetchStatus" class="small-muted"></span>
       </label>
       <label class="field" id="customModelField" hidden>
         <span>Tên model tùy chỉnh</span>

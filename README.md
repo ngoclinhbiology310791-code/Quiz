@@ -18,3 +18,7 @@
 1. Giải nén file `pdf-quiz-studio-github-pages.zip`.
 2. Tạo một repository mới trên GitHub (ví dụ `pdf-quiz-studio`) và upload toàn bộ 6 tệp (`index.html`, `style.css`, `app.js`, `manifest.json`, `sample-quiz.json`, `README.md`) vào thư mục gốc nhánh `main`.
 3. Vào **Settings → Pages → Source: Deploy from a branch → Branch: `main` / `(root)` → Save**. Sau 1–2 phút ứng dụng chạy trực tiếp tại `https://<username>.github.io/pdf-quiz-studio/`.
+
+## Cập nhật v1.1
+- Đổi model mặc định sang `gemini-3.5-flash-lite` và bổ sung nút **🔄 Quét model** trực tiếp từ API Key.
+- Bổ sung cơ chế **tự động chia đợt sinh đề (10–12 câu/đợt)** kèm chia đều các trang PDF và tự thử lại khi gặp lỗi 429, giúp tạo 30–50 câu từ tài liệu 100 trang không bị cắt cụt JSON.

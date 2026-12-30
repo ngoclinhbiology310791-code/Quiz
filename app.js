@@ -61,7 +61,7 @@
     files: [],          // [{ name, size, arrayBuffer, pdfDoc, numPages }]
     currentQuiz: null,  // { id, title, domain, createdAt, specSummary, questions: [...] }
     library: loadJson(STORAGE_KEYS.LIB, []),
-    settings: loadJson(STORAGE_KEYS.SETTINGS, { apiKey: "", model: "gemini-2.5-flash", customModel: "" }),
+    settings: loadJson(STORAGE_KEYS.SETTINGS, { apiKey: "", model: "gemini-3.5-flash-lite", customModel: "" }),
     presets: loadJson(STORAGE_KEYS.PRESETS, DEFAULT_PRESETS),
     runner: null        // active exam/practice session
   };
@@ -102,6 +102,10 @@
     bindQuizEvents();
     bindLibraryEvents();
     bindSettingsEvents();
+    if (["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"].includes(state.settings.model)) {
+      state.settings.model = "gemini-3.5-flash-lite";
+      saveJson(STORAGE_KEYS.SETTINGS, state.settings);
+    }
     renderPresets();
     renderApiNotice();
     renderLibrary();
@@ -360,7 +364,7 @@
       state.presets.map((p) => `<option value="${esc(p.id)}" ${p.id === selectedId ? "selected" : ""}>${esc(p.name)}</option>`).join("");
   }
 
-  function buildPrompt(includeSourceText = true) {
+  function buildPrompt(includeSourceText = true, overrideCount = null, overrideText = null, batchNote = "") {
     const spec = getSpec();
     const title = $("#quizTitle").value.trim() || "Bộ đề trắc nghiệm từ PDF";
     const domainMap = {
@@ -394,7 +398,7 @@ Hãy biên soạn một bộ đề trắc nghiệm dựa trên tài liệu đư�
 - Tiêu đề bộ đề: ${title}
 - Lĩnh vực: ${domainMap[spec.domain] || domainMap.general}
 - Ngôn ngữ: ${spec.lang}
-- Số lượng câu hỏi: ĐÚNG ${spec.count} câu.
+- Số lượng câu hỏi: ĐÚNG ${overrideCount || spec.count} câu.${batchNote ? "\n- Ghi chú phạm vi đợt: " + batchNote : ""}
 - Cấu trúc phương án: ${optHint}
 - Phân bổ mức độ tư duy: ${bloomMap[spec.bloom]}.
 - Quy chuẩn bắt buộc:
@@ -418,7 +422,7 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
 (Lưu ý: "answer" là chỉ số mảng bắt đầu từ 0: 0=A, 1=B, 2=C, 3=D...)`;
 
     if (includeSourceText) {
-      const txt = $("#sourceText").value.trim();
+      const txt = overrideText !== null ? overrideText.trim() : $("#sourceText").value.trim();
       prompt += `\n\n--- BẮT ĐẦU TÀI LIỆU NGUỒN ---\n${txt}\n--- KẾT THÚC TÀI LIỆU NGUỒN ---`;
     }
     return prompt;
@@ -506,6 +510,57 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
     return btoa(binary);
   }
 
+  function splitSourceByPages(fullText, numBatches) {
+    if (numBatches <= 1) return [fullText];
+    const pageParts = fullText.split(/(?=\[Trang \d+\])/g).map((s) => s.trim()).filter(Boolean);
+    if (pageParts.length >= numBatches) {
+      const chunks = [];
+      const per = Math.ceil(pageParts.length / numBatches);
+      for (let i = 0; i < numBatches; i++) {
+        const slice = pageParts.slice(i * per, (i + 1) * per);
+        if (slice.length) chunks.push(slice.join("\n\n"));
+      }
+      return chunks;
+    }
+    const chunks = [];
+    const perChar = Math.ceil(fullText.length / numBatches);
+    for (let i = 0; i < numBatches; i++) {
+      const slice = fullText.slice(i * perChar, (i + 1) * perChar).trim();
+      if (slice) chunks.push(slice);
+    }
+    return chunks;
+  }
+
+  function sleep(ms) {
+    return new Promise((r) => setTimeout(r, ms));
+  }
+
+  async function callGeminiOnce(model, apiKey, parts) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts }],
+        generationConfig: {
+          temperature: 0.35,
+          maxOutputTokens: 8192,
+          responseMimeType: "application/json"
+        }
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = data?.error?.message || `Lỗi API (${res.status})`;
+      const err = new Error(msg);
+      err.status = res.status;
+      throw err;
+    }
+    const outText = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
+    if (!outText) throw new Error("API không trả về nội dung.");
+    return extractJsonBlock(outText);
+  }
+
   async function generateWithGeminiApi() {
     const apiKey = (state.settings.apiKey || "").trim();
     if (!apiKey) {
@@ -514,6 +569,7 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
       return;
     }
     const useRawPdf = $("#sendRawPdf").checked;
+    const autoBatch = $("#optAutoBatch") ? $("#optAutoBatch").checked : true;
     const pdfFiles = state.files.filter((f) => f.type === "pdf");
     const srcText = $("#sourceText").value.trim();
 
@@ -527,63 +583,114 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
     }
 
     const model = state.settings.model === "custom"
-      ? (state.settings.customModel || "gemini-2.5-flash").trim()
-      : (state.settings.model || "gemini-2.5-flash");
+      ? (state.settings.customModel || "gemini-3.5-flash-lite").trim()
+      : (state.settings.model || "gemini-3.5-flash-lite");
 
+    const spec = getSpec();
     const prog = $("#genProgress");
     prog.hidden = false;
-    prog.textContent = `⏳ Đang gửi yêu cầu tới ${model} để biên soạn bộ đề theo đúng chuẩn...`;
     $("#btnGenApi").disabled = true;
 
     try {
-      const parts = [];
+      const maxPerBatch = 12;
+      const needBatch = autoBatch && (spec.count > maxPerBatch || (!useRawPdf && srcText.length > 110000));
+      let numBatches = needBatch ? Math.max(Math.ceil(spec.count / maxPerBatch), (!useRawPdf ? Math.ceil(srcText.length / 130000) : 1)) : 1;
+      numBatches = Math.min(numBatches, spec.count, 8);
+
+      const textChunks = useRawPdf ? [] : splitSourceByPages(srcText, numBatches);
+      if (!useRawPdf) numBatches = textChunks.length;
+
+      // Distribute spec.count across numBatches
+      const counts = [];
+      const base = Math.floor(spec.count / numBatches);
+      const rem = spec.count % numBatches;
+      for (let i = 0; i < numBatches; i++) counts.push(base + (i < rem ? 1 : 0));
+
+      let pdfB64 = null;
       if (useRawPdf) {
         const firstPdf = pdfFiles[0];
         if (firstPdf.size > 15 * 1024 * 1024) {
           throw new Error("File PDF lớn hơn 15 MB — hãy tắt chế độ gửi PDF gốc để dùng văn bản trích xuất theo khoảng trang.");
         }
-        parts.push({
-          inline_data: {
-            mime_type: "application/pdf",
-            data: arrayBufferToBase64(firstPdf.arrayBuffer)
-          }
-        });
-        parts.push({ text: buildPrompt(false) });
-      } else {
-        parts.push({ text: buildPrompt(true) });
+        pdfB64 = arrayBufferToBase64(firstPdf.arrayBuffer);
       }
 
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts }],
-          generationConfig: {
-            temperature: 0.35,
-            responseMimeType: "application/json"
+      const allQuestions = [];
+      let detectedTitle = $("#quizTitle").value.trim();
+
+      for (let b = 0; b < numBatches; b++) {
+        const batchCount = counts[b];
+        if (batchCount <= 0) continue;
+
+        const chunkTxt = useRawPdf ? "" : textChunks[b];
+        const firstPageMatch = chunkTxt.match(/\[Trang (\d+)\]/);
+        const allPageMatches = chunkTxt.match(/\[Trang (\d+)\]/g);
+        const lastPageMatch = allPageMatches ? allPageMatches[allPageMatches.length - 1].match(/\d+/) : null;
+        const pageRangeLabel = firstPageMatch && lastPageMatch
+          ? `Trang ${firstPageMatch[1]}–${lastPageMatch[0]}`
+          : `Phần ${b + 1}/${numBatches}`;
+
+        prog.textContent = numBatches > 1
+          ? `⏳ Đang tạo đợt ${b + 1}/${numBatches} (${batchCount} câu · ${pageRangeLabel}) bằng ${model}...`
+          : `⏳ Đang gửi yêu cầu tới ${model} để biên soạn ${batchCount} câu hỏi chuẩn...`;
+
+        const batchNote = numBatches > 1
+          ? `Đây là đợt ${b + 1}/${numBatches} (${pageRangeLabel}). Tập trung khai thác kiến thức trọng tâm trong phần này, tránh trùng lặp ý.`
+          : "";
+
+        const parts = [];
+        if (useRawPdf) {
+          parts.push({ inline_data: { mime_type: "application/pdf", data: pdfB64 } });
+          parts.push({ text: buildPrompt(false, batchCount, null, batchNote) });
+        } else {
+          // Guard single-chunk size
+          const safeChunk = chunkTxt.length > 160000 ? chunkTxt.slice(0, 160000) : chunkTxt;
+          parts.push({ text: buildPrompt(true, batchCount, safeChunk, batchNote) });
+        }
+
+        let parsed;
+        try {
+          parsed = await callGeminiOnce(model, apiKey, parts);
+        } catch (err) {
+          if (err.status === 429) {
+            prog.textContent = `⏳ Chạm giới hạn tốc độ API (429). Tự động chờ 12 giây rồi thử lại đợt ${b + 1}/${numBatches}...`;
+            await sleep(12000);
+            parsed = await callGeminiOnce(model, apiKey, parts);
+          } else {
+            throw err;
           }
-        })
-      });
+        }
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error?.message || `Lỗi API (${res.status})`);
+        const norm = normalizeQuizData(parsed, detectedTitle);
+        if (!detectedTitle && norm.title) detectedTitle = norm.title;
+        allQuestions.push(...norm.questions);
+
+        if (b < numBatches - 1) {
+          prog.textContent = `✅ Xong đợt ${b + 1}/${numBatches} (đã có ${allQuestions.length}/${spec.count} câu). Đang chuẩn bị đợt tiếp theo...`;
+          await sleep(1800);
+        }
       }
-      const outText = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
-      if (!outText) throw new Error("API không trả về nội dung.");
 
-      const parsed = extractJsonBlock(outText);
-      const quiz = normalizeQuizData(parsed, $("#quizTitle").value.trim());
-      state.currentQuiz = quiz;
+      if (!allQuestions.length) throw new Error("Không tạo được câu hỏi nào.");
+      state.currentQuiz = {
+        id: uid("quiz"),
+        title: detectedTitle || "Bộ đề trắc nghiệm từ PDF",
+        domain: spec.domain,
+        createdAt: new Date().toISOString(),
+        specSummary: `${allQuestions.length} câu · ${spec.options} phương án · ${model}`,
+        questions: allQuestions
+      };
       updateBadges();
-      prog.textContent = `✅ Đã tạo thành công ${quiz.questions.length} câu hỏi chuẩn!`;
-      toast(`Tạo xong ${quiz.questions.length} câu hỏi!`);
+      prog.textContent = `✅ Đã tạo thành công ${allQuestions.length} câu hỏi chuẩn (${numBatches} đợt)!`;
+      toast(`Tạo xong ${allQuestions.length} câu hỏi!`);
       switchView("editor");
     } catch (err) {
       console.error(err);
-      prog.textContent = `❌ Lỗi: ${err.message}`;
-      toast("Không tạo được đề: " + err.message, 4200);
+      const isModelErr = /model|no longer available|not found|deprecated/i.test(err.message || "");
+      prog.innerHTML = `❌ <b>Lỗi:</b> ${esc(err.message)}${isModelErr ? `<div style="margin-top:8px"><button type="button" class="btn-secondary sm" id="btnQuickFixModel">⚙️ Mở Cài đặt &amp; Quét model mới</button></div>` : ""}`;
+      const qBtn = $("#btnQuickFixModel");
+      if (qBtn) qBtn.addEventListener("click", () => { openSettings(); fetchAvailableModels(); });
+      toast("Không tạo được đề: " + err.message, 4500);
     } finally {
       $("#btnGenApi").disabled = false;
     }
@@ -1239,6 +1346,7 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
     $("#apiModelSelect").addEventListener("change", (e) => {
       $("#customModelField").hidden = e.target.value !== "custom";
     });
+    $("#btnFetchModels").addEventListener("click", fetchAvailableModels);
     $("#btnSaveSettings").addEventListener("click", () => {
       state.settings.apiKey = $("#apiKeyInput").value.trim();
       state.settings.model = $("#apiModelSelect").value;
@@ -1257,11 +1365,61 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
     });
   }
 
+  async function fetchAvailableModels() {
+    const key = ($("#apiKeyInput").value || state.settings.apiKey || "").trim();
+    const stEl = $("#modelFetchStatus");
+    if (!key) {
+      stEl.textContent = "Hãy dán Gemini API Key trước rồi bấm Quét model.";
+      return;
+    }
+    stEl.textContent = "⏳ Đang quét danh sách model khả dụng từ Google AI...";
+    $("#btnFetchModels").disabled = true;
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
+      const models = (data.models || [])
+        .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+        .map((m) => ({
+          id: String(m.name || "").replace(/^models\//, ""),
+          label: m.displayName || m.name
+        }))
+        .filter((m) => /^gemini-/i.test(m.id) && !/embedding|imagen|veo|tts|audio-only/i.test(m.id));
+      if (!models.length) throw new Error("Không tìm thấy model generateContent nào.");
+
+      const sel = $("#apiModelSelect");
+      const prev = sel.value;
+      sel.innerHTML = models.map((m) => `<option value="${esc(m.id)}">${esc(m.id)} — ${esc(m.label)}</option>`).join("")
+        + `<option value="custom">Tự nhập tên model khác...</option>`;
+      const preferred = models.find((m) => m.id === prev)
+        || models.find((m) => /gemini-3\.5-flash-lite/i.test(m.id))
+        || models.find((m) => /flash/i.test(m.id))
+        || models[0];
+      sel.value = preferred.id;
+      $("#customModelField").hidden = true;
+      stEl.textContent = `✅ Tìm thấy ${models.length} model hoạt động! Đã chọn: ${preferred.id}`;
+    } catch (err) {
+      stEl.textContent = `❌ Quét thất bại: ${err.message}`;
+    } finally {
+      $("#btnFetchModels").disabled = false;
+    }
+  }
+
   function openSettings() {
     $("#apiKeyInput").value = state.settings.apiKey || "";
-    $("#apiModelSelect").value = state.settings.model || "gemini-2.5-flash";
+    const sel = $("#apiModelSelect");
+    const savedModel = state.settings.model || "gemini-3.5-flash-lite";
+    const hasOpt = [...sel.options].some((o) => o.value === savedModel);
+    if (!hasOpt && savedModel !== "custom") {
+      const opt = document.createElement("option");
+      opt.value = savedModel;
+      opt.textContent = savedModel;
+      sel.insertBefore(opt, sel.lastElementChild);
+    }
+    sel.value = savedModel;
     $("#customModelInput").value = state.settings.customModel || "";
-    $("#customModelField").hidden = $("#apiModelSelect").value !== "custom";
+    $("#customModelField").hidden = sel.value !== "custom";
+    $("#modelFetchStatus").textContent = "";
     $("#settingsModal").hidden = false;
   }
   function closeSettings() {
@@ -1271,7 +1429,7 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
   function renderApiNotice() {
     const el = $("#apiKeyNotice");
     const hasKey = !!(state.settings.apiKey || "").trim();
-    const model = state.settings.model === "custom" ? (state.settings.customModel || "custom") : (state.settings.model || "gemini-2.5-flash");
+    const model = state.settings.model === "custom" ? (state.settings.customModel || "custom") : (state.settings.model || "gemini-3.5-flash-lite");
     el.innerHTML = hasKey
       ? `✅ Đã cấu hình Gemini API Key · Model: <b>${esc(model)}</b> (chỉ lưu cục bộ trong trình duyệt)`
       : `⚠️ Chưa nhập Gemini API Key. Bấm <b>⚙️ Cài đặt</b> ở góc trên để dán key, hoặc chuyển sang tab <b>📋 Không cần API</b>.`;
