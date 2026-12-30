@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>PDF Quiz Studio — Tạo & Tùy Biến Đề Trắc Nghiệm Từ PDF</title>
+  <meta name="theme-color" content="#0f172a">
+  <meta name="description" content="Web app nhẹ chạy trên GitHub Pages giúp trích xuất PDF, tùy biến chuẩn đề trắc nghiệm khoa học, ôn tập và xuất đề thi.">
+  <link rel="manifest" href="manifest.json">
+  <link rel="stylesheet" href="style.css">
+  <!-- PDF.js CDN để đọc PDF trực tiếp trên trình duyệt (client-side) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">Q</div>
+      <div>
+        <div class="brand-title">PDF Quiz Studio</div>
+        <div class="brand-sub">Tạo &amp; tùy biến chuẩn đề trắc nghiệm từ PDF · GitHub Pages</div>
+      </div>
+    </div>
+    <nav class="nav-tabs" role="tablist">
+      <button class="nav-btn active" data-view="create">1. Tạo đề từ PDF</button>
+      <button class="nav-btn" data-view="editor">2. Duyệt &amp; Sửa đề <span id="badgeCount" class="pill">0</span></button>
+      <button class="nav-btn" data-view="quiz">3. Làm bài &amp; Thi thử</button>
+      <button class="nav-btn" data-view="library">4. Kho đề <span id="badgeLib" class="pill">0</span></button>
+    </nav>
+    <div class="top-actions">
+      <button id="btnSettings" class="btn-ghost" title="Cài đặt API Key &amp; Mẫu chuẩn đề">⚙️ Cài đặt</button>
+      <button id="btnTheme" class="btn-ghost" title="Đổi giao diện Sáng / Tối">🌙</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- ==================== VIEW 1: TẠO ĐỀ TỪ PDF ==================== -->
+    <section id="view-create" class="view active">
+      <div class="grid-2">
+        <!-- Cột trái: Nạp tài liệu PDF -->
+        <div class="card">
+          <div class="card-head">
+            <h2>📄 Bước 1 · Nạp tài liệu PDF / Văn bản</h2>
+            <span id="pdfStatus" class="tag">Chưa nạp file</span>
+          </div>
+
+          <div id="dropZone" class="dropzone" tabindex="0">
+            <input type="file" id="pdfInput" accept=".pdf,.txt,.md" multiple hidden>
+            <div class="dz-icon">📥</div>
+            <div class="dz-title">Kéo thả file PDF vào đây hoặc bấm để chọn</div>
+            <div class="dz-sub">Hỗ trợ nhiều file PDF/TXT cùng lúc · Xử lý trực tiếp trên máy của bạn</div>
+          </div>
+
+          <div id="fileList" class="file-list"></div>
+
+          <div class="form-row compact" style="margin-top:12px">
+            <label class="field">
+              <span>Từ trang</span>
+              <input type="number" id="pageFrom" min="1" value="1">
+            </label>
+            <label class="field">
+              <span>Đến trang (trống = hết)</span>
+              <input type="number" id="pageTo" min="1" placeholder="Tất cả">
+            </label>
+            <div class="field-btn">
+              <button id="btnExtract" class="btn-secondary" disabled>Trích xuất lại trang</button>
+            </div>
+          </div>
+
+          <div class="stats-bar" id="textStats">
+            <span>Số trang: <b>0</b></span>
+            <span>Số từ: <b>0</b></span>
+            <span>Ký tự: <b>0</b></span>
+          </div>
+
+          <label class="field" style="margin-top:10px">
+            <span>Nội dung văn bản nguồn (có thể dán trực tiếp hoặc chỉnh sửa trước khi tạo đề)</span>
+            <textarea id="sourceText" rows="10" placeholder="Văn bản trích xuất từ PDF (kèm đánh dấu [Trang 1], [Trang 2]...) sẽ hiện ở đây. Bạn cũng có thể dán trực tiếp đoạn văn bản tài liệu vào đây."></textarea>
+          </label>
+
+          <div class="row-between" style="margin-top:8px">
+            <button id="btnLoadSample" class="btn-ghost sm">📌 Nạp bộ đề mẫu dùng thử</button>
+            <button id="btnClearSource" class="btn-ghost sm">🗑️ Xóa nguồn</button>
+          </div>
+        </div>
+
+        <!-- Cột phải: Tùy biến chuẩn đề -->
+        <div class="card">
+          <div class="card-head">
+            <h2>🎯 Bước 2 · Tùy biến Chuẩn Đề</h2>
+            <div class="preset-bar">
+              <select id="presetSelect" title="Chọn mẫu chuẩn đề đã lưu"></select>
+              <button id="btnSavePreset" class="btn-ghost sm" title="Lưu cấu hình hiện tại thành mẫu mới">💾 Lưu mẫu</button>
+            </div>
+          </div>
+
+          <label class="field">
+            <span>Tên bộ đề</span>
+            <input type="text" id="quizTitle" placeholder="VD: Trắc nghiệm Tăng huyết áp ESC 2024 - Chương 1">
+          </label>
+
+          <div class="form-row">
+            <label class="field">
+              <span>Lĩnh vực / Phong cách đề</span>
+              <select id="specDomain">
+                <option value="medical">Y khoa / Lâm sàng (Ca bệnh, khuyến cáo, chẩn đoán)</option>
+                <option value="academic">Học thuật / Đại học (Khái niệm, phân tích, tổng hợp)</option>
+                <option value="highschool">Ôn thi THPT / Phổ thông (Chuẩn ma trận Bộ GD)</option>
+                <option value="legal">Luật / Hành chính / Quy định (Điều khoản, ngoại lệ)</option>
+                <option value="language">Ngoại ngữ / Đọc hiểu (Từ vựng, ngữ pháp, suy luận)</option>
+                <option value="general" selected>Tổng quát / Tự tùy chỉnh</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Ngôn ngữ câu hỏi</span>
+              <select id="specLang">
+                <option value="Tiếng Việt" selected>Tiếng Việt</option>
+                <option value="Tiếng Anh">Tiếng Anh (English)</option>
+                <option value="Song ngữ Việt - Anh">Song ngữ Việt – Anh (giữ thuật ngữ gốc)</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="form-row">
+            <label class="field">
+              <span>Số lượng câu hỏi</span>
+              <input type="number" id="specCount" min="1" max="50" value="10">
+            </label>
+            <label class="field">
+              <span>Số phương án / câu</span>
+              <select id="specOptions">
+                <option value="4" selected>4 phương án (A, B, C, D)</option>
+                <option value="5">5 phương án (A, B, C, D, E)</option>
+                <option value="2">2 phương án (Đúng / Sai)</option>
+              </select>
+            </label>
+          </div>
+
+          <label class="field">
+            <span>Ma trận độ khó (Thang tư duy Bloom)</span>
+            <select id="specBloom">
+              <option value="balanced" selected>Cân bằng chuẩn (30% Nhớ/Hiểu · 40% Vận dụng · 30% Phân tích)</option>
+              <option value="basic">Cơ bản / Nắm chắc kiến thức (70% Nhớ/Hiểu · 30% Vận dụng)</option>
+              <option value="applied">Thực hành / Tình huống (20% Hiểu · 50% Vận dụng · 30% Phân tích)</option>
+              <option value="hard">Chuyên sâu / Phân loại cao (20% Vận dụng · 80% Phân tích &amp; Bẫy nhiễu cao)</option>
+            </select>
+          </label>
+
+          <div class="checks-box">
+            <div class="checks-title">Quy chuẩn chất lượng câu hỏi</div>
+            <label class="chk"><input type="checkbox" id="ruleStrictSource" checked> Bám sát 100% tài liệu PDF, tuyệt đối không bịa kiến thức ngoài nguồn</label>
+            <label class="chk"><input type="checkbox" id="ruleCitePage" checked> Bắt buộc ghi trích dẫn số trang / mục nguồn (<code>source_ref</code>) cho mỗi câu</label>
+            <label class="chk"><input type="checkbox" id="ruleGoodDistractors" checked> Phương án nhiễu hợp lý, tương đương độ dài, cấm "Tất cả đều đúng/sai"</label>
+            <label class="chk"><input type="checkbox" id="ruleExplainDetail" checked> Giải thích rõ vì sao đáp án đúng và vì sao phương án nhiễu sai</label>
+            <label class="chk"><input type="checkbox" id="ruleCaseBased"> Ưu tiên câu hỏi tình huống / ca thực tế ứng dụng kiến thức</label>
+          </div>
+
+          <label class="field" style="margin-top:10px">
+            <span>Yêu cầu tùy biến thêm (System Prompt bổ sung)</span>
+            <textarea id="specCustom" rows="3" placeholder="VD: Tập trung vào ngưỡng chẩn đoán, liều thuốc, chống chỉ định; bỏ qua phần lịch sử mở đầu..."></textarea>
+          </label>
+
+          <!-- Chọn phương thức tạo đề -->
+          <div class="mode-tabs" style="margin-top:14px">
+            <button class="mode-btn active" data-mode="api">⚡ Tự động qua Gemini API</button>
+            <button class="mode-btn" data-mode="prompt">📋 Không cần API (Prompt &rarr; JSON)</button>
+            <button class="mode-btn" data-mode="regex">✂️ Tách đề có sẵn (Offline)</button>
+          </div>
+
+          <!-- Panel Mode 1: Gemini API -->
+          <div id="mode-api" class="mode-panel active">
+            <div class="api-note" id="apiKeyNotice"></div>
+            <label class="chk" style="margin-bottom:10px">
+              <input type="checkbox" id="sendRawPdf">
+              Gửi thẳng file PDF gốc (Multimodal) — bật mục này nếu PDF là <b>bản scan ảnh / nhiều bảng biểu</b>
+            </label>
+            <button id="btnGenApi" class="btn-primary full">✨ Tạo bộ đề chuẩn bằng Gemini API</button>
+          </div>
+
+          <!-- Panel Mode 2: Prompt + JSON -->
+          <div id="mode-prompt" class="mode-panel">
+            <p class="small-muted">Hoạt động <b>miễn phí 100% không cần API Key</b>: bấm sao chép Prompt chuẩn kèm tài liệu, dán sang Gemini Web / NotebookLM / ChatGPT, rồi dán mã JSON trả về vào ô bên dưới.</p>
+            <div class="row-gap">
+              <button id="btnCopyPromptOnly" class="btn-secondary">📋 Copy Prompt + Nội dung PDF</button>
+              <button id="btnCopyPromptNoText" class="btn-ghost">📋 Copy chỉ Prompt (nếu tự đính PDF)</button>
+            </div>
+            <label class="field" style="margin-top:10px">
+              <span>Dán kết quả JSON do AI trả về</span>
+              <textarea id="jsonPasteInput" rows="5" placeholder='Dán đoạn JSON dạng { "title": "...", "questions": [ ... ] } vào đây...'></textarea>
+            </label>
+            <button id="btnImportPastedJson" class="btn-primary full" style="margin-top:8px">📥 Nạp bộ đề từ JSON</button>
+          </div>
+
+          <!-- Panel Mode 3: Offline Regex Parser -->
+          <div id="mode-regex" class="mode-panel">
+            <p class="small-muted">Dành cho file PDF <b>đã có sẵn câu hỏi trắc nghiệm</b> dạng <code>Câu 1: ... A. ... B. ... C. ... D. ...</code> (tùy chọn có dòng <code>Đáp án: B</code> hoặc <code>Giải thích: ...</code>). Chạy 100% offline không cần AI.</p>
+            <button id="btnParseOffline" class="btn-primary full">✂️ Bóc tách đề có sẵn từ văn bản nguồn</button>
+          </div>
+
+          <div id="genProgress" class="progress-box" hidden></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 2: DUYỆT & SỬA ĐỀ ==================== -->
+    <section id="view-editor" class="view">
+      <div class="card">
+        <div class="row-between wrap">
+          <div>
+            <h2 id="edTitleHeading">Chưa có bộ đề nào</h2>
+            <div id="edMeta" class="small-muted">Hãy tạo đề từ PDF hoặc mở một bộ đề trong Kho đề.</div>
+          </div>
+          <div class="row-gap wrap">
+            <button id="btnAddQ" class="btn-secondary sm">➕ Thêm câu</button>
+            <button id="btnSaveToLib" class="btn-primary sm">💾 Lưu vào Kho đề</button>
+            <button id="btnStartFromEd" class="btn-success sm">▶ Làm bài ngay</button>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <input type="search" id="edSearch" placeholder="Tìm câu hỏi, giải thích, trích dẫn...">
+          <select id="edFilterLevel">
+            <option value="all">Tất cả mức độ</option>
+            <option value="easy">Nhớ / Hiểu (Dễ)</option>
+            <option value="medium">Vận dụng (TB)</option>
+            <option value="hard">Phân tích (Khó)</option>
+          </select>
+          <div class="row-gap wrap">
+            <button id="btnExportJson" class="btn-ghost sm">⬇ JSON</button>
+            <button id="btnExportCsv" class="btn-ghost sm">⬇ CSV (Anki/Excel)</button>
+            <button id="btnExportWord" class="btn-ghost sm">⬇ Word (.doc)</button>
+            <button id="btnPrintQuiz" class="btn-ghost sm">🖨️ In đề</button>
+            <label class="btn-ghost sm file-label">⬆ Nhập JSON<input type="file" id="importJsonFile" accept=".json" hidden></label>
+          </div>
+        </div>
+
+        <div id="editorList" class="editor-list"></div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 3: LÀM BÀI & THI THỬ ==================== -->
+    <section id="view-quiz" class="view">
+      <div id="quizSetupCard" class="card">
+        <div class="card-head">
+          <h2>📝 Cấu hình phiên làm bài</h2>
+          <span id="quizReadyTag" class="tag">0 câu hỏi</span>
+        </div>
+        <div id="quizSetupEmpty" class="empty-state">
+          Chưa có bộ đề đang mở. Vui lòng tạo đề từ PDF hoặc chọn bộ đề từ <b>Kho đề</b>.
+        </div>
+        <div id="quizSetupBody" hidden>
+          <h3 id="qsTitle" style="margin:0 0 12px"></h3>
+          <div class="form-row">
+            <label class="field">
+              <span>Chế độ làm bài</span>
+              <select id="playMode">
+                <option value="practice" selected>📖 Ôn tập (Xem ngay đáp án + giải thích + trích dẫn trang)</option>
+                <option value="exam">⏱️ Thi thử (Đếm ngược, nộp bài mới chấm &amp; phân tích lỗ hổng)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Thời gian làm bài (phút · chế độ Thi thử)</span>
+              <input type="number" id="playMinutes" min="1" max="180" value="15">
+            </label>
+          </div>
+          <div class="checks-box" style="margin-bottom:14px">
+            <label class="chk"><input type="checkbox" id="optShuffleQ"> Trộn ngẫu nhiên thứ tự câu hỏi</label>
+            <label class="chk"><input type="checkbox" id="optShuffleOpt" checked> Trộn ngẫu nhiên thứ tự phương án A/B/C/D</label>
+          </div>
+          <button id="btnStartPlay" class="btn-primary">▶ Bắt đầu làm bài</button>
+        </div>
+      </div>
+
+      <!-- Khung đang làm bài -->
+      <div id="quizRunner" hidden>
+        <div class="quiz-layout">
+          <div class="card quiz-main">
+            <div class="row-between wrap" style="margin-bottom:10px">
+              <div class="row-gap">
+                <span id="qCounter" class="tag accent">Câu 1 / 10</span>
+                <span id="qLevelBadge" class="tag">Vận dụng</span>
+              </div>
+              <div class="row-gap">
+                <span id="qTimer" class="timer" hidden>15:00</span>
+                <button id="btnFlagQ" class="btn-ghost sm">🚩 Cắm cờ</button>
+              </div>
+            </div>
+
+            <div id="qStem" class="q-stem"></div>
+            <div id="qOptions" class="q-options"></div>
+            <div id="qFeedback" class="feedback-box" hidden></div>
+
+            <div class="row-between wrap" style="margin-top:16px">
+              <button id="btnPrevQ" class="btn-ghost">← Câu trước</button>
+              <div class="row-gap">
+                <button id="btnNextQ" class="btn-secondary">Câu tiếp →</button>
+                <button id="btnSubmitExam" class="btn-primary">✅ Nộp bài</button>
+              </div>
+            </div>
+          </div>
+
+          <aside class="card quiz-nav-card">
+            <div class="card-head">
+              <h3>Bản đồ câu hỏi</h3>
+              <button id="btnQuitQuiz" class="btn-ghost sm">Thoát</button>
+            </div>
+            <div id="qGrid" class="q-grid"></div>
+            <div class="legend">
+              <span><i class="dot done"></i> Đã làm</span>
+              <span><i class="dot flag"></i> Cắm cờ</span>
+              <span><i class="dot cur"></i> Đang xem</span>
+            </div>
+          </aside>
+        </div>
+      </div>
+
+      <!-- Khung kết quả -->
+      <div id="quizResult" class="card" hidden></div>
+    </section>
+
+    <!-- ==================== VIEW 4: KHO ĐỀ ==================== -->
+    <section id="view-library" class="view">
+      <div class="card">
+        <div class="row-between wrap">
+          <div>
+            <h2>📚 Kho đề cá nhân (Lưu offline trên trình duyệt)</h2>
+            <p class="small-muted">Mọi bộ đề đã lưu đều chạy offline không cần mạng. Có thể xuất file JSON để sao lưu hoặc nhúng thẳng vào repo GitHub Pages.</p>
+          </div>
+          <label class="btn-secondary sm file-label">⬆ Nhập file JSON vào kho<input type="file" id="importLibJson" accept=".json" hidden></label>
+        </div>
+        <div id="libraryList" class="lib-grid" style="margin-top:14px"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== MODAL CÀI ĐẶT API ==================== -->
+  <div id="settingsModal" class="modal" hidden>
+    <div class="modal-card">
+      <div class="card-head">
+        <h2>⚙️ Cài đặt Gemini API &amp; Bảo mật</h2>
+        <button id="btnCloseSettings" class="btn-ghost sm">✕</button>
+      </div>
+      <p class="small-muted">API Key chỉ được lưu trong <code>localStorage</code> trên chính trình duyệt của bạn, <b>không bao giờ</b> gửi về server trung gian hay lưu vào GitHub. Không nhập key trên máy tính công cộng.</p>
+      <label class="field">
+        <span>Gemini API Key (lấy miễn phí tại Google AI Studio)</span>
+        <input type="password" id="apiKeyInput" placeholder="AIza...">
+      </label>
+      <label class="field">
+        <span>Model Gemini</span>
+        <select id="apiModelSelect">
+          <option value="gemini-2.5-flash" selected>gemini-2.5-flash (Nhanh, hỗ trợ PDF dài, tiết kiệm)</option>
+          <option value="gemini-2.5-pro">gemini-2.5-pro (Suy luận sâu, câu hỏi chuyên ngành khó)</option>
+          <option value="gemini-2.0-flash">gemini-2.0-flash (Dự phòng ổn định)</option>
+          <option value="custom">Tự nhập tên model khác...</option>
+        </select>
+      </label>
+      <label class="field" id="customModelField" hidden>
+        <span>Tên model tùy chỉnh</span>
+        <input type="text" id="customModelInput" placeholder="VD: gemini-2.5-flash-preview-...">
+      </label>
+      <div class="row-between" style="margin-top:14px">
+        <button id="btnClearKey" class="btn-ghost sm">Xóa Key</button>
+        <button id="btnSaveSettings" class="btn-primary">💾 Lưu cài đặt</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

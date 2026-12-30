@@ -1,0 +1,9 @@
+{
+  "name": "PDF Quiz Studio",
+  "short_name": "PDF Quiz",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "description": "Tạo và tùy biến chuẩn đề trắc nghiệm từ file PDF chạy trực tiếp trên GitHub Pages."
+}

@@ -1,0 +1,51 @@
+{
+  "id": "sample_esc_htn_demo",
+  "title": "Bộ đề mẫu · Khuyến cáo Tăng huyết áp & Đánh giá nguy cơ tim mạch",
+  "domain": "medical",
+  "createdAt": "2026-12-30T08:00:00.000Z",
+  "specSummary": "Y khoa / Lâm sàng · 4 phương án · Chuẩn trích dẫn trang",
+  "questions": [
+    {
+      "id": "q1",
+      "level": "easy",
+      "stem": "Theo phân loại huyết áp phòng khám trong tài liệu mẫu, ngưỡng chẩn đoán Tăng huyết áp là mức nào sau đây?",
+      "options": [
+        "Huyết áp tâm thu >= 130 mmHg và/hoặc tâm trương >= 80 mmHg",
+        "Huyết áp tâm thu >= 140 mmHg và/hoặc tâm trương >= 90 mmHg",
+        "Huyết áp tâm thu >= 150 mmHg và/hoặc tâm trương >= 95 mmHg",
+        "Huyết áp tâm thu >= 135 mmHg và/hoặc tâm trương >= 85 mmHg"
+      ],
+      "answer": 1,
+      "explanation": "Ngưỡng chẩn đoán tăng huyết áp tại phòng khám theo chuẩn ESC vẫn là >= 140/90 mmHg (nhóm 120-139/70-89 mmHg được phân vào nhóm huyết áp tăng cao - Elevated BP). Ngưỡng >= 135/85 mmHg áp dụng cho đo tại nhà (HBPM).",
+      "source_ref": "Trang 12 · Mục 4.1 Phân loại huyết áp"
+    },
+    {
+      "id": "q2",
+      "level": "medium",
+      "stem": "Một bệnh nhân nam 58 tuổi, không triệu chứng, đo huyết áp tại phòng khám nhiều lần đạt 134/84 mmHg, có tiền sử đái tháo đường type 2 và bệnh thận mạn giai đoạn 3. Bước tiếp cận phù hợp nhất là gì?",
+      "options": [
+        "Chỉ theo dõi định kỳ mỗi năm vì huyết áp chưa đạt ngưỡng 140/90 mmHg",
+        "Bắt đầu thay đổi lối sống trong 3 tháng; nếu vẫn >= 130/80 mmHg thì cân nhắc khởi trị thuốc hạ áp do nguy cơ tim mạch cao",
+        "Khởi trị ngay phối hợp 3 thuốc hạ áp liều tối đa trong ngày đầu khám",
+        "Chống chỉ định dùng thuốc ức chế men chuyển hoặc chẹn thụ thể angiotensin"
+      ],
+      "answer": 1,
+      "explanation": "Bệnh nhân thuộc nhóm huyết áp tăng cao (120-139/70-89 mmHg) nhưng có yếu tố nguy cơ tim mạch cao (ĐTĐ type 2, bệnh thận mạn). Khi huyết áp duy trì >= 130/80 mmHg sau điều chỉnh lối sống, khuyến cáo khởi trị thuốc hạ áp.",
+      "source_ref": "Trang 28 · Mục 6.2 Ngưỡng khởi trị thuốc"
+    },
+    {
+      "id": "q3",
+      "level": "hard",
+      "stem": "Khi đánh giá tổn thương cơ quan đích do tăng huyết áp ở bệnh nhân mới chẩn đoán, cặp xét nghiệm cận lâm sàng nào sau đây giúp phát hiện sớm đồng thời tổn thương thận và phì đại thất trái?",
+      "options": [
+        "Công thức máu toàn phần và chụp X-quang ngực thẳng",
+        "Tỷ số albumin/creatinin niệu (uACR) kèm eGFR và điện tâm đồ 12 chuyển đạo",
+        "Định lượng men gan AST/ALT và siêu âm ổ bụng tổng quát",
+        "Định lượng troponin I siêu nhạy và D-dimer huyết tương"
+      ],
+      "answer": 1,
+      "explanation": "uACR cùng eGFR là xét nghiệm nền tảng phát hiện tổn thương thận sớm, còn ECG 12 chuyển đạo là bước đầu sàng lọc phì đại thất trái (LVH) và rung nhĩ ở mọi bệnh nhân tăng huyết áp.",
+      "source_ref": "Trang 19 · Bảng 5 Đánh giá cơ bản ban đầu"
+    }
+  ]
+}

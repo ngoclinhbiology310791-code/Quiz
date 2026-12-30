@@ -1,0 +1,1281 @@
+(() => {
+  const $ = (sel) => document.querySelector(sel);
+  const $$ = (sel) => [...document.querySelectorAll(sel)];
+  const STORAGE_KEYS = {
+    LIB: "pdfquiz_library_v1",
+    SETTINGS: "pdfquiz_settings_v1",
+    PRESETS: "pdfquiz_presets_v1",
+    THEME: "pdfquiz_theme_v1"
+  };
+
+  const DEFAULT_PRESETS = [
+    {
+      id: "preset_med",
+      name: "Y khoa · Ca lâm sàng chuẩn",
+      domain: "medical",
+      lang: "Tiếng Việt",
+      count: 10,
+      options: 4,
+      bloom: "applied",
+      strictSource: true,
+      citePage: true,
+      goodDistractors: true,
+      explainDetail: true,
+      caseBased: true,
+      custom: "Ưu tiên hỏi về ngưỡng chẩn đoán, phân độ khuyến cáo, lựa chọn điều trị đầu tay, chống chỉ định và ca bệnh thực tế."
+    },
+    {
+      id: "preset_edu",
+      name: "Học thuật · Ma trận cân bằng",
+      domain: "academic",
+      lang: "Tiếng Việt",
+      count: 15,
+      options: 4,
+      bloom: "balanced",
+      strictSource: true,
+      citePage: true,
+      goodDistractors: true,
+      explainDetail: true,
+      caseBased: false,
+      custom: "Phân bố đều các chương trong tài liệu; mỗi câu kiểm tra 1 ý trọng tâm rõ ràng."
+    },
+    {
+      id: "preset_hard",
+      name: "Phân loại cao · Bẫy nhiễu sâu",
+      domain: "general",
+      lang: "Tiếng Việt",
+      count: 10,
+      options: 4,
+      bloom: "hard",
+      strictSource: true,
+      citePage: true,
+      goodDistractors: true,
+      explainDetail: true,
+      caseBased: true,
+      custom: "Tập trung vào ngoại lệ, so sánh phân biệt khái niệm dễ nhầm lẫn và tình huống suy luận nhiều bước."
+    }
+  ];
+
+  // App state
+  const state = {
+    files: [],          // [{ name, size, arrayBuffer, pdfDoc, numPages }]
+    currentQuiz: null,  // { id, title, domain, createdAt, specSummary, questions: [...] }
+    library: loadJson(STORAGE_KEYS.LIB, []),
+    settings: loadJson(STORAGE_KEYS.SETTINGS, { apiKey: "", model: "gemini-2.5-flash", customModel: "" }),
+    presets: loadJson(STORAGE_KEYS.PRESETS, DEFAULT_PRESETS),
+    runner: null        // active exam/practice session
+  };
+
+  function loadJson(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+  function saveJson(key, val) {
+    localStorage.setItem(key, JSON.stringify(val));
+  }
+  function esc(str) {
+    return String(str ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  }
+  function uid(prefix = "id") {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  }
+  let toastTimer = null;
+  function toast(msg, ms = 2800) {
+    const el = $("#toast");
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, ms);
+  }
+
+  // ==================== INIT ====================
+  function init() {
+    initTheme();
+    initPdfJs();
+    bindNav();
+    bindCreateEvents();
+    bindEditorEvents();
+    bindQuizEvents();
+    bindLibraryEvents();
+    bindSettingsEvents();
+    renderPresets();
+    renderApiNotice();
+    renderLibrary();
+    updateBadges();
+  }
+
+  function initPdfJs() {
+    const trySetWorker = () => {
+      if (window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions) {
+        window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+          "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+      }
+    };
+    trySetWorker();
+    window.addEventListener("load", trySetWorker);
+  }
+
+  function initTheme() {
+    const saved = localStorage.getItem(STORAGE_KEYS.THEME);
+    if (saved === "light") document.body.classList.add("light");
+    $("#btnTheme").textContent = document.body.classList.contains("light") ? "☀️" : "🌙";
+    $("#btnTheme").addEventListener("click", () => {
+      document.body.classList.toggle("light");
+      const isLight = document.body.classList.contains("light");
+      localStorage.setItem(STORAGE_KEYS.THEME, isLight ? "light" : "dark");
+      $("#btnTheme").textContent = isLight ? "☀️" : "🌙";
+    });
+  }
+
+  function bindNav() {
+    $$(".nav-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchView(btn.dataset.view));
+    });
+  }
+
+  function switchView(viewName) {
+    $$(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === viewName));
+    $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${viewName}`));
+    if (viewName === "editor") renderEditor();
+    if (viewName === "quiz") renderQuizSetup();
+    if (viewName === "library") renderLibrary();
+  }
+
+  function updateBadges() {
+    $("#badgeCount").textContent = state.currentQuiz ? state.currentQuiz.questions.length : 0;
+    $("#badgeLib").textContent = state.library.length;
+  }
+
+  // ==================== VIEW 1: PDF EXTRACTION & SPEC ====================
+  function bindCreateEvents() {
+    const dz = $("#dropZone");
+    const inp = $("#pdfInput");
+    dz.addEventListener("click", () => inp.click());
+    dz.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); inp.click(); } });
+    dz.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("dragover"); });
+    dz.addEventListener("dragleave", () => dz.classList.remove("dragover"));
+    dz.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dz.classList.remove("dragover");
+      handleFiles(e.dataTransfer.files);
+    });
+    inp.addEventListener("change", () => {
+      handleFiles(inp.files);
+      inp.value = "";
+    });
+
+    $("#btnExtract").addEventListener("click", () => extractAllLoadedFiles());
+    $("#sourceText").addEventListener("input", updateTextStats);
+    $("#btnClearSource").addEventListener("click", () => {
+      state.files = [];
+      $("#sourceText").value = "";
+      $("#fileList").innerHTML = "";
+      $("#pdfStatus").textContent = "Chưa nạp file";
+      $("#btnExtract").disabled = true;
+      updateTextStats();
+      toast("Đã xóa tài liệu nguồn");
+    });
+
+    $("#btnLoadSample").addEventListener("click", loadSampleQuiz);
+
+    // Presets
+    $("#presetSelect").addEventListener("change", (e) => {
+      const p = state.presets.find((x) => x.id === e.target.value);
+      if (p) applyPreset(p);
+    });
+    $("#btnSavePreset").addEventListener("click", () => {
+      const name = prompt("Đặt tên cho mẫu chuẩn đề này:", "Mẫu chuẩn đề của tôi");
+      if (!name || !name.trim()) return;
+      const spec = getSpec();
+      const preset = { id: uid("preset"), name: name.trim(), ...spec };
+      state.presets.push(preset);
+      saveJson(STORAGE_KEYS.PRESETS, state.presets);
+      renderPresets(preset.id);
+      toast("Đã lưu mẫu chuẩn đề mới!");
+    });
+
+    // Mode tabs
+    $$(".mode-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $$(".mode-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        $$(".mode-panel").forEach((p) => p.classList.toggle("active", p.id === `mode-${btn.dataset.mode}`));
+      });
+    });
+
+    // Actions
+    $("#btnGenApi").addEventListener("click", generateWithGeminiApi);
+    $("#btnCopyPromptOnly").addEventListener("click", () => copyPrompt(true));
+    $("#btnCopyPromptNoText").addEventListener("click", () => copyPrompt(false));
+    $("#btnImportPastedJson").addEventListener("click", importFromPastedJson);
+    $("#btnParseOffline").addEventListener("click", parseOfflineMcq);
+  }
+
+  async function handleFiles(fileList) {
+    const arr = [...fileList];
+    if (!arr.length) return;
+    $("#pdfStatus").textContent = "Đang đọc file...";
+    for (const file of arr) {
+      const ext = file.name.toLowerCase().split(".").pop();
+      if (ext === "pdf") {
+        if (!window.pdfjsLib) {
+          toast("PDF.js chưa tải xong, hãy kiểm tra kết nối mạng lần đầu hoặc thử lại.");
+          return;
+        }
+        try {
+          const buf = await file.arrayBuffer();
+          const pdfDoc = await window.pdfjsLib.getDocument({ data: buf.slice(0) }).promise;
+          state.files.push({ name: file.name, size: file.size, type: "pdf", arrayBuffer: buf, pdfDoc, numPages: pdfDoc.numPages });
+        } catch (err) {
+          console.error(err);
+          toast(`Không đọc được file PDF: ${file.name}`);
+        }
+      } else if (ext === "txt" || ext === "md") {
+        const text = await file.text();
+        state.files.push({ name: file.name, size: file.size, type: "text", text, numPages: 1 });
+      } else {
+        toast(`Bỏ qua định dạng chưa hỗ trợ: ${file.name}`);
+      }
+    }
+    if (!$("#quizTitle").value.trim() && state.files.length) {
+      $("#quizTitle").value = "Trắc nghiệm · " + state.files[0].name.replace(/\.[^.]+$/, "");
+    }
+    renderFileList();
+    await extractAllLoadedFiles();
+  }
+
+  function renderFileList() {
+    const el = $("#fileList");
+    if (!state.files.length) {
+      el.innerHTML = "";
+      $("#btnExtract").disabled = true;
+      $("#pdfStatus").textContent = "Chưa nạp file";
+      return;
+    }
+    $("#btnExtract").disabled = false;
+    const totalPages = state.files.reduce((s, f) => s + (f.numPages || 1), 0);
+    $("#pdfStatus").textContent = `${state.files.length} file · ${totalPages} trang`;
+    el.innerHTML = state.files.map((f, idx) => `
+      <div class="file-chip">
+        <span>📎 <b>${esc(f.name)}</b> (${f.numPages} trang · ${(f.size / 1024).toFixed(0)} KB)</span>
+        <button class="btn-ghost sm" data-rmfile="${idx}">✕</button>
+      </div>
+    `).join("");
+    el.querySelectorAll("[data-rmfile]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.files.splice(Number(btn.dataset.rmfile), 1);
+        renderFileList();
+        if (state.files.length) extractAllLoadedFiles();
+        else { $("#sourceText").value = ""; updateTextStats(); }
+      });
+    });
+  }
+
+  async function extractAllLoadedFiles() {
+    if (!state.files.length) return;
+    const pFrom = Math.max(1, parseInt($("#pageFrom").value, 10) || 1);
+    const pToVal = parseInt($("#pageTo").value, 10);
+    const chunks = [];
+    let extractedPages = 0;
+
+    $("#pdfStatus").textContent = "Đang trích xuất văn bản...";
+    for (const f of state.files) {
+      if (f.type === "text") {
+        chunks.push(`=== TÀI LIỆU: ${f.name} ===\n${f.text}`);
+        extractedPages += 1;
+        continue;
+      }
+      const start = Math.min(pFrom, f.numPages);
+      const end = pToVal ? Math.min(pToVal, f.numPages) : f.numPages;
+      chunks.push(`=== TÀI LIỆU PDF: ${f.name} (Trang ${start}–${end}/${f.numPages}) ===`);
+      for (let p = start; p <= end; p++) {
+        const page = await f.pdfDoc.getPage(p);
+        const content = await page.getTextContent();
+        const pageText = content.items.map((it) => it.str + (it.hasEOL ? "\n" : " ")).join("").replace(/[ \t]+/g, " ").trim();
+        chunks.push(`[Trang ${p}]\n${pageText}`);
+        extractedPages += 1;
+      }
+    }
+    const merged = chunks.join("\n\n").trim();
+    $("#sourceText").value = merged;
+    updateTextStats(extractedPages);
+    $("#pdfStatus").textContent = `Đã trích ${extractedPages} trang`;
+    if (merged.replace(/\[Trang \d+\]|===.*===/g, "").trim().length < 60) {
+      toast("PDF có thể là bản ảnh scan (ít chữ). Hãy bật chế độ 'Gửi thẳng file PDF gốc' khi dùng API!");
+    } else {
+      toast(`Đã trích xuất xong ${extractedPages} trang tài liệu.`);
+    }
+  }
+
+  function updateTextStats(pageCountOverride) {
+    const txt = $("#sourceText").value || "";
+    const words = txt.trim() ? txt.trim().split(/\s+/).length : 0;
+    const pages = typeof pageCountOverride === "number"
+      ? pageCountOverride
+      : (txt.match(/\[Trang \d+\]/g) || []).length || (txt.trim() ? 1 : 0);
+    $("#textStats").innerHTML = `
+      <span>Số trang: <b>${pages}</b></span>
+      <span>Số từ: <b>${words.toLocaleString("vi-VN")}</b></span>
+      <span>Ký tự: <b>${txt.length.toLocaleString("vi-VN")}</b></span>
+    `;
+  }
+
+  function getSpec() {
+    return {
+      domain: $("#specDomain").value,
+      lang: $("#specLang").value,
+      count: Math.min(50, Math.max(1, parseInt($("#specCount").value, 10) || 10)),
+      options: parseInt($("#specOptions").value, 10) || 4,
+      bloom: $("#specBloom").value,
+      strictSource: $("#ruleStrictSource").checked,
+      citePage: $("#ruleCitePage").checked,
+      goodDistractors: $("#ruleGoodDistractors").checked,
+      explainDetail: $("#ruleExplainDetail").checked,
+      caseBased: $("#ruleCaseBased").checked,
+      custom: $("#specCustom").value.trim()
+    };
+  }
+
+  function applyPreset(p) {
+    $("#specDomain").value = p.domain || "general";
+    $("#specLang").value = p.lang || "Tiếng Việt";
+    $("#specCount").value = p.count || 10;
+    $("#specOptions").value = String(p.options || 4);
+    $("#specBloom").value = p.bloom || "balanced";
+    $("#ruleStrictSource").checked = p.strictSource !== false;
+    $("#ruleCitePage").checked = p.citePage !== false;
+    $("#ruleGoodDistractors").checked = p.goodDistractors !== false;
+    $("#ruleExplainDetail").checked = p.explainDetail !== false;
+    $("#ruleCaseBased").checked = !!p.caseBased;
+    $("#specCustom").value = p.custom || "";
+    toast(`Đã áp dụng mẫu: ${p.name}`);
+  }
+
+  function renderPresets(selectedId = "") {
+    const sel = $("#presetSelect");
+    sel.innerHTML = `<option value="">-- Chọn mẫu chuẩn đề --</option>` +
+      state.presets.map((p) => `<option value="${esc(p.id)}" ${p.id === selectedId ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+  }
+
+  function buildPrompt(includeSourceText = true) {
+    const spec = getSpec();
+    const title = $("#quizTitle").value.trim() || "Bộ đề trắc nghiệm từ PDF";
+    const domainMap = {
+      medical: "Y khoa / Lâm sàng (ưu tiên kiến thức chuẩn khuyến cáo, chẩn đoán, chỉ định/chống chỉ định, xử trí lâm sàng)",
+      academic: "Học thuật / Đại học (chính xác thuật ngữ, bản chất cơ chế, so sánh phân tích)",
+      highschool: "Ôn thi THPT / Phổ thông (rõ ràng, bám chuẩn kiến thức cơ bản và vận dụng)",
+      legal: "Luật / Hành chính / Quy chuẩn (chú trọng điều khoản, điều kiện áp dụng, ngoại lệ)",
+      language: "Ngoại ngữ / Đọc hiểu (từ vựng ngữ cảnh, cấu trúc, suy luận ý chính)",
+      general: "Tổng quát"
+    };
+    const bloomMap = {
+      balanced: "30% mức Nhớ/Hiểu (easy), 40% mức Vận dụng (medium), 30% mức Phân tích/Đánh giá (hard)",
+      basic: "70% mức Nhớ/Hiểu (easy), 30% mức Vận dụng (medium)",
+      applied: "20% mức Hiểu (easy), 50% mức Vận dụng tình huống (medium), 30% mức Phân tích (hard)",
+      hard: "20% mức Vận dụng (medium), 80% mức Phân tích sâu & bẫy nhiễu cao (hard)"
+    };
+    const rules = [];
+    if (spec.strictSource) rules.push("TUYỆT ĐỐI chỉ sử dụng kiến thức có trong tài liệu được cung cấp; không bịa đặt số liệu hoặc kiến thức ngoài tài liệu.");
+    if (spec.citePage) rules.push("BẮT BUỘC ghi rõ nguồn trích dẫn (số trang [Trang X] hoặc tên mục trong tài liệu) vào trường source_ref cho từng câu.");
+    if (spec.goodDistractors) rules.push("Các phương án nhiễu phải hợp lý về mặt học thuật, có độ dài và cấu trúc ngữ pháp tương đương đáp án đúng; TUYỆT ĐỐI KHÔNG dùng 'Tất cả đều đúng', 'Tất cả đều sai', hoặc 'Cả A và B'.");
+    if (spec.explainDetail) rules.push("Trường explanation giải thích súc tích vì sao đáp án đúng và chỉ ra điểm sai của phương án nhiễu dễ nhầm nhất.");
+    if (spec.caseBased) rules.push("Ưu tiên xây dựng thân câu hỏi dạng tình huống thực tế / ca lâm sàng ngắn yêu cầu vận dụng kiến thức trong tài liệu.");
+    if (spec.custom) rules.push("Yêu cầu bổ sung của người ra đề: " + spec.custom);
+
+    const optHint = spec.options === 2
+      ? "Mỗi câu có đúng 2 phương án: [\"Đúng\", \"Sai\"]."
+      : `Mỗi câu có đúng ${spec.options} phương án trong mảng options (không ghi sẵn chữ cái A., B., C., D. ở đầu mỗi phương án).`;
+
+    let prompt = `Bạn là chuyên gia khảo thí và biên soạn câu hỏi trắc nghiệm chuẩn khoa học.
+Hãy biên soạn một bộ đề trắc nghiệm dựa trên tài liệu được cung cấp với các quy chuẩn sau:
+- Tiêu đề bộ đề: ${title}
+- Lĩnh vực: ${domainMap[spec.domain] || domainMap.general}
+- Ngôn ngữ: ${spec.lang}
+- Số lượng câu hỏi: ĐÚNG ${spec.count} câu.
+- Cấu trúc phương án: ${optHint}
+- Phân bổ mức độ tư duy: ${bloomMap[spec.bloom]}.
+- Quy chuẩn bắt buộc:
+${rules.map((r, i) => `  ${i + 1}. ${r}`).join("\n")}
+
+YÊU CẦU ĐỊNH DẠNG ĐẦU RA:
+Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bình bên ngoài), theo đúng lược đồ sau:
+{
+  "title": "${title}",
+  "questions": [
+    {
+      "level": "easy | medium | hard",
+      "stem": "Nội dung câu hỏi đầy đủ, rõ ràng",
+      "options": ["Phương án 1", "Phương án 2", "Phương án 3", "Phương án 4"],
+      "answer": 0,
+      "explanation": "Giải thích chi tiết dựa theo tài liệu",
+      "source_ref": "Trang X · Mục/Đoạn liên quan"
+    }
+  ]
+}
+(Lưu ý: "answer" là chỉ số mảng bắt đầu từ 0: 0=A, 1=B, 2=C, 3=D...)`;
+
+    if (includeSourceText) {
+      const txt = $("#sourceText").value.trim();
+      prompt += `\n\n--- BẮT ĐẦU TÀI LIỆU NGUỒN ---\n${txt}\n--- KẾT THÚC TÀI LIỆU NGUỒN ---`;
+    }
+    return prompt;
+  }
+
+  async function copyPrompt(includeText) {
+    if (includeText && !$("#sourceText").value.trim()) {
+      toast("Chưa có văn bản nguồn. Hãy nạp PDF hoặc dán nội dung trước.");
+      return;
+    }
+    const text = buildPrompt(includeText);
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(includeText ? "Đã copy Prompt + nội dung PDF! Dán sang Gemini/ChatGPT ngay." : "Đã copy Prompt chuẩn! Đính kèm file PDF rồi dán prompt này.");
+    } catch (_) {
+      $("#jsonPasteInput").value = text;
+      toast("Trình duyệt chặn clipboard — Prompt đã được đặt vào ô văn bản để bạn Ctrl+C.");
+    }
+  }
+
+  function extractJsonBlock(raw) {
+    let s = String(raw || "").trim();
+    const fenced = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenced) s = fenced[1].trim();
+    const firstBrace = s.indexOf("{");
+    const firstBracket = s.indexOf("[");
+    let start = -1;
+    let end = -1;
+    if (firstBrace !== -1 && (firstBracket === -1 || firstBrace < firstBracket)) {
+      start = firstBrace;
+      end = s.lastIndexOf("}");
+    } else if (firstBracket !== -1) {
+      start = firstBracket;
+      end = s.lastIndexOf("]");
+    }
+    if (start !== -1 && end > start) s = s.slice(start, end + 1);
+    return JSON.parse(s);
+  }
+
+  function normalizeQuizData(parsed, fallbackTitle) {
+    const rawQs = Array.isArray(parsed) ? parsed : (parsed.questions || parsed.items || []);
+    if (!Array.isArray(rawQs) || !rawQs.length) {
+      throw new Error("Không tìm thấy danh sách câu hỏi hợp lệ trong JSON.");
+    }
+    const questions = rawQs.map((q, idx) => {
+      const opts = Array.isArray(q.options) ? q.options.map((o) => String(o).replace(/^[A-E][\.\)\:]\s*/i, "").trim()) : [];
+      if (opts.length < 2) throw new Error(`Câu ${idx + 1} có ít hơn 2 phương án.`);
+      let ans = Number(q.answer);
+      if (Number.isNaN(ans)) {
+        const letter = String(q.answer || "A").trim().toUpperCase();
+        ans = Math.max(0, "ABCDE".indexOf(letter[0]));
+      }
+      ans = Math.max(0, Math.min(opts.length - 1, ans));
+      const lv = ["easy", "medium", "hard"].includes(q.level) ? q.level : "medium";
+      return {
+        id: q.id || uid("q"),
+        level: lv,
+        stem: String(q.stem || q.question || "").trim(),
+        options: opts,
+        answer: ans,
+        explanation: String(q.explanation || "").trim(),
+        source_ref: String(q.source_ref || q.source || "").trim()
+      };
+    }).filter((q) => q.stem);
+
+    if (!questions.length) throw new Error("Các câu hỏi đều trống nội dung.");
+    const spec = getSpec();
+    return {
+      id: (parsed && parsed.id) || uid("quiz"),
+      title: (parsed && parsed.title) || fallbackTitle || "Bộ đề trắc nghiệm mới",
+      domain: (parsed && parsed.domain) || spec.domain,
+      createdAt: (parsed && parsed.createdAt) || new Date().toISOString(),
+      specSummary: (parsed && parsed.specSummary) || `${questions.length} câu · ${spec.options} phương án · ${spec.bloom}`,
+      questions
+    };
+  }
+
+  function arrayBufferToBase64(buffer) {
+    const bytes = new Uint8Array(buffer);
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  }
+
+  async function generateWithGeminiApi() {
+    const apiKey = (state.settings.apiKey || "").trim();
+    if (!apiKey) {
+      toast("Chưa có Gemini API Key. Hãy nhập trong mục ⚙️ Cài đặt hoặc chuyển sang tab 'Không cần API'.");
+      openSettings();
+      return;
+    }
+    const useRawPdf = $("#sendRawPdf").checked;
+    const pdfFiles = state.files.filter((f) => f.type === "pdf");
+    const srcText = $("#sourceText").value.trim();
+
+    if (useRawPdf && !pdfFiles.length) {
+      toast("Bạn đã bật gửi PDF gốc nhưng chưa nạp file PDF nào.");
+      return;
+    }
+    if (!useRawPdf && !srcText) {
+      toast("Chưa có nội dung tài liệu nguồn. Hãy nạp file PDF hoặc dán văn bản.");
+      return;
+    }
+
+    const model = state.settings.model === "custom"
+      ? (state.settings.customModel || "gemini-2.5-flash").trim()
+      : (state.settings.model || "gemini-2.5-flash");
+
+    const prog = $("#genProgress");
+    prog.hidden = false;
+    prog.textContent = `⏳ Đang gửi yêu cầu tới ${model} để biên soạn bộ đề theo đúng chuẩn...`;
+    $("#btnGenApi").disabled = true;
+
+    try {
+      const parts = [];
+      if (useRawPdf) {
+        const firstPdf = pdfFiles[0];
+        if (firstPdf.size > 15 * 1024 * 1024) {
+          throw new Error("File PDF lớn hơn 15 MB — hãy tắt chế độ gửi PDF gốc để dùng văn bản trích xuất theo khoảng trang.");
+        }
+        parts.push({
+          inline_data: {
+            mime_type: "application/pdf",
+            data: arrayBufferToBase64(firstPdf.arrayBuffer)
+          }
+        });
+        parts.push({ text: buildPrompt(false) });
+      } else {
+        parts.push({ text: buildPrompt(true) });
+      }
+
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts }],
+          generationConfig: {
+            temperature: 0.35,
+            responseMimeType: "application/json"
+          }
+        })
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error?.message || `Lỗi API (${res.status})`);
+      }
+      const outText = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
+      if (!outText) throw new Error("API không trả về nội dung.");
+
+      const parsed = extractJsonBlock(outText);
+      const quiz = normalizeQuizData(parsed, $("#quizTitle").value.trim());
+      state.currentQuiz = quiz;
+      updateBadges();
+      prog.textContent = `✅ Đã tạo thành công ${quiz.questions.length} câu hỏi chuẩn!`;
+      toast(`Tạo xong ${quiz.questions.length} câu hỏi!`);
+      switchView("editor");
+    } catch (err) {
+      console.error(err);
+      prog.textContent = `❌ Lỗi: ${err.message}`;
+      toast("Không tạo được đề: " + err.message, 4200);
+    } finally {
+      $("#btnGenApi").disabled = false;
+    }
+  }
+
+  function importFromPastedJson() {
+    const raw = $("#jsonPasteInput").value.trim();
+    if (!raw) {
+      toast("Hãy dán đoạn JSON vào ô trước khi nạp.");
+      return;
+    }
+    try {
+      const parsed = extractJsonBlock(raw);
+      state.currentQuiz = normalizeQuizData(parsed, $("#quizTitle").value.trim());
+      updateBadges();
+      toast(`Đã nạp thành công ${state.currentQuiz.questions.length} câu hỏi!`);
+      switchView("editor");
+    } catch (err) {
+      toast("JSON không hợp lệ: " + err.message, 4000);
+    }
+  }
+
+  function parseOfflineMcq() {
+    const text = $("#sourceText").value.trim();
+    if (!text) {
+      toast("Hãy nạp PDF hoặc dán nội dung đề trắc nghiệm có sẵn trước.");
+      return;
+    }
+    // Split by Câu 1 / Question 1 / 1.
+    const normalized = text.replace(/\r\n/g, "\n").replace(/\[Trang \d+\]/g, "\n");
+    const blocks = normalized.split(/\n(?=(?:Câu|Bài|Question)\s*\d+[\.\:\)]|\d+[\.\)]\s+)/i)
+      .map((b) => b.trim())
+      .filter((b) => b.length > 10);
+
+    const parsedQs = [];
+    for (const block of blocks) {
+      const optRegex = /(?:^|\n|\s)([A-E])[\.\)]\s+([\s\S]*?)(?=(?:\n|\s)[A-E][\.\)]\s+|\n(?:Đáp án|Answer|Lời giải|Giải thích)\s*[:\.]|$)/gi;
+      const matches = [...block.matchAll(optRegex)];
+      if (matches.length < 2) continue;
+
+      const firstOptIdx = block.search(/(?:^|\n|\s)[A-E][\.\)]\s+/);
+      const stem = block.slice(0, firstOptIdx).replace(/^(?:Câu|Bài|Question)\s*\d+[\.\:\)]\s*/i, "").replace(/^\d+[\.\)]\s*/, "").trim();
+      const options = matches.map((m) => m[2].trim());
+
+      const ansMatch = block.match(/(?:Đáp án|Answer)\s*[:\.]?\s*([A-E])/i);
+      const expMatch = block.match(/(?:Giải thích|Lời giải|Explanation)\s*[:\.]?\s*([\s\S]+)$/i);
+      const ansIdx = ansMatch ? Math.max(0, "ABCDE".indexOf(ansMatch[1].toUpperCase())) : 0;
+
+      if (stem && options.length >= 2) {
+        parsedQs.push({
+          id: uid("q"),
+          level: "medium",
+          stem,
+          options,
+          answer: Math.min(ansIdx, options.length - 1),
+          explanation: expMatch ? expMatch[1].trim() : "",
+          source_ref: "Tách trực tiếp từ PDF đề có sẵn"
+        });
+      }
+    }
+
+    if (!parsedQs.length) {
+      toast("Không nhận diện được cấu trúc Câu 1... A. B. C. D. Hãy kiểm tra lại định dạng văn bản.", 4200);
+      return;
+    }
+    state.currentQuiz = {
+      id: uid("quiz"),
+      title: $("#quizTitle").value.trim() || "Đề tách từ PDF (Offline)",
+      domain: $("#specDomain").value,
+      createdAt: new Date().toISOString(),
+      specSummary: `${parsedQs.length} câu · Tách offline từ PDF`,
+      questions: parsedQs
+    };
+    updateBadges();
+    toast(`Đã bóc tách thành công ${parsedQs.length} câu hỏi! Hãy kiểm tra lại đáp án ở trình duyệt đề.`);
+    switchView("editor");
+  }
+
+  async function loadSampleQuiz() {
+    try {
+      const res = await fetch("sample-quiz.json");
+      if (!res.ok) throw new Error("Không tải được sample-quiz.json");
+      const data = await res.json();
+      state.currentQuiz = normalizeQuizData(data, data.title);
+      updateBadges();
+      toast("Đã nạp bộ đề mẫu!");
+      switchView("editor");
+    } catch (err) {
+      toast("Không tải được đề mẫu: " + err.message);
+    }
+  }
+
+  // ==================== VIEW 2: EDITOR & EXPORT ====================
+  function bindEditorEvents() {
+    $("#edSearch").addEventListener("input", renderEditor);
+    $("#edFilterLevel").addEventListener("change", renderEditor);
+    $("#btnAddQ").addEventListener("click", () => {
+      if (!state.currentQuiz) {
+        state.currentQuiz = {
+          id: uid("quiz"),
+          title: $("#quizTitle").value.trim() || "Bộ đề mới",
+          domain: "general",
+          createdAt: new Date().toISOString(),
+          specSummary: "Tự biên soạn",
+          questions: []
+        };
+      }
+      state.currentQuiz.questions.push({
+        id: uid("q"),
+        level: "medium",
+        stem: "Nhập nội dung câu hỏi mới...",
+        options: ["Phương án A", "Phương án B", "Phương án C", "Phương án D"],
+        answer: 0,
+        explanation: "",
+        source_ref: ""
+      });
+      updateBadges();
+      renderEditor();
+      toast("Đã thêm 1 câu hỏi mới ở cuối danh sách");
+    });
+
+    $("#btnSaveToLib").addEventListener("click", saveCurrentToLibrary);
+    $("#btnStartFromEd").addEventListener("click", () => {
+      if (!state.currentQuiz || !state.currentQuiz.questions.length) {
+        toast("Chưa có câu hỏi để làm bài.");
+        return;
+      }
+      switchView("quiz");
+    });
+
+    $("#btnExportJson").addEventListener("click", exportJson);
+    $("#btnExportCsv").addEventListener("click", exportCsv);
+    $("#btnExportWord").addEventListener("click", exportWordDoc);
+    $("#btnPrintQuiz").addEventListener("click", () => window.print());
+    $("#importJsonFile").addEventListener("change", (e) => importJsonFile(e.target.files[0], false));
+  }
+
+  function renderEditor() {
+    const qz = state.currentQuiz;
+    const listEl = $("#editorList");
+    if (!qz) {
+      $("#edTitleHeading").textContent = "Chưa có bộ đề nào";
+      $("#edMeta").textContent = "Hãy tạo đề từ PDF, nạp JSON hoặc chọn đề từ Kho đề.";
+      listEl.innerHTML = `<div class="empty-state">Chưa có câu hỏi để hiển thị.</div>`;
+      return;
+    }
+    $("#edTitleHeading").textContent = qz.title;
+    $("#edMeta").textContent = `${qz.questions.length} câu hỏi · ${qz.specSummary || ""}`;
+
+    const kw = ($("#edSearch").value || "").trim().toLowerCase();
+    const lv = $("#edFilterLevel").value;
+    const filtered = qz.questions
+      .map((q, realIdx) => ({ q, realIdx }))
+      .filter(({ q }) => {
+        if (lv !== "all" && q.level !== lv) return false;
+        if (!kw) return true;
+        return (q.stem + " " + q.options.join(" ") + " " + q.explanation + " " + q.source_ref).toLowerCase().includes(kw);
+      });
+
+    if (!filtered.length) {
+      listEl.innerHTML = `<div class="empty-state">Không có câu hỏi nào khớp bộ lọc hiện tại.</div>`;
+      return;
+    }
+
+    const letters = ["A", "B", "C", "D", "E"];
+    listEl.innerHTML = filtered.map(({ q, realIdx }) => `
+      <div class="q-edit-card" data-qidx="${realIdx}">
+        <div class="row-between wrap" style="margin-bottom:8px">
+          <div class="row-gap">
+            <span class="tag accent">Câu ${realIdx + 1}</span>
+            <select class="ed-level" style="width:auto;padding:4px 8px;font-size:0.82rem">
+              <option value="easy" ${q.level === "easy" ? "selected" : ""}>Nhớ / Hiểu (Dễ)</option>
+              <option value="medium" ${q.level === "medium" ? "selected" : ""}>Vận dụng (TB)</option>
+              <option value="hard" ${q.level === "hard" ? "selected" : ""}>Phân tích (Khó)</option>
+            </select>
+          </div>
+          <button class="btn-ghost sm ed-del">🗑️ Xóa câu</button>
+        </div>
+
+        <label class="field">
+          <span>Câu hỏi</span>
+          <textarea class="ed-stem" rows="2">${esc(q.stem)}</textarea>
+        </label>
+
+        <div class="q-edit-opts">
+          ${q.options.map((opt, oi) => `
+            <div class="opt-edit-row ${q.answer === oi ? "is-correct" : ""}">
+              <input type="radio" name="ans_${realIdx}" class="ed-ans" value="${oi}" ${q.answer === oi ? "checked" : ""} title="Chọn làm đáp án đúng">
+              <b>${letters[oi] || oi + 1}.</b>
+              <input type="text" class="ed-opt" data-oidx="${oi}" value="${esc(opt)}">
+            </div>
+          `).join("")}
+        </div>
+
+        <div class="form-row">
+          <label class="field" style="margin-bottom:0">
+            <span>Giải thích chi tiết</span>
+            <textarea class="ed-exp" rows="2">${esc(q.explanation)}</textarea>
+          </label>
+          <label class="field" style="margin-bottom:0">
+            <span>Trích dẫn nguồn (Trang / Mục PDF)</span>
+            <input type="text" class="ed-src" value="${esc(q.source_ref)}" placeholder="VD: Trang 14 · Mục 3.2">
+          </label>
+        </div>
+      </div>
+    `).join("");
+
+    // Bind live edits
+    listEl.querySelectorAll(".q-edit-card").forEach((card) => {
+      const idx = Number(card.dataset.qidx);
+      const q = qz.questions[idx];
+      card.querySelector(".ed-level").addEventListener("change", (e) => { q.level = e.target.value; });
+      card.querySelector(".ed-stem").addEventListener("input", (e) => { q.stem = e.target.value; });
+      card.querySelector(".ed-exp").addEventListener("input", (e) => { q.explanation = e.target.value; });
+      card.querySelector(".ed-src").addEventListener("input", (e) => { q.source_ref = e.target.value; });
+      card.querySelectorAll(".ed-opt").forEach((inp) => {
+        inp.addEventListener("input", (e) => { q.options[Number(inp.dataset.oidx)] = e.target.value; });
+      });
+      card.querySelectorAll(".ed-ans").forEach((rad) => {
+        rad.addEventListener("change", (e) => {
+          q.answer = Number(e.target.value);
+          card.querySelectorAll(".opt-edit-row").forEach((row, oi) => row.classList.toggle("is-correct", oi === q.answer));
+        });
+      });
+      card.querySelector(".ed-del").addEventListener("click", () => {
+        qz.questions.splice(idx, 1);
+        updateBadges();
+        renderEditor();
+      });
+    });
+  }
+
+  function saveCurrentToLibrary() {
+    if (!state.currentQuiz || !state.currentQuiz.questions.length) {
+      toast("Chưa có câu hỏi để lưu.");
+      return;
+    }
+    const existingIdx = state.library.findIndex((x) => x.id === state.currentQuiz.id);
+    const copy = JSON.parse(JSON.stringify(state.currentQuiz));
+    copy.updatedAt = new Date().toISOString();
+    if (existingIdx >= 0) state.library[existingIdx] = copy;
+    else state.library.unshift(copy);
+    saveJson(STORAGE_KEYS.LIB, state.library);
+    updateBadges();
+    toast("Đã lưu bộ đề vào Kho đề offline!");
+  }
+
+  function downloadFile(filename, content, mime) {
+    const blob = new Blob([content], { type: mime });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  }
+
+  function slugify(str) {
+    return (str || "bo-de").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 50) || "bo-de";
+  }
+
+  function exportJson() {
+    if (!state.currentQuiz) return toast("Chưa có bộ đề để xuất.");
+    downloadFile(`${slugify(state.currentQuiz.title)}.json`, JSON.stringify(state.currentQuiz, null, 2), "application/json;charset=utf-8");
+    toast("Đã tải xuống file JSON!");
+  }
+
+  function exportCsv() {
+    if (!state.currentQuiz) return toast("Chưa có bộ đề để xuất.");
+    const letters = ["A", "B", "C", "D", "E"];
+    const cell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const rows = [["STT", "Muc_do", "Cau_hoi", "A", "B", "C", "D", "E", "Dap_an", "Giai_thich", "Nguon_trich_dan"]];
+    state.currentQuiz.questions.forEach((q, i) => {
+      rows.push([
+        i + 1, q.level, q.stem,
+        q.options[0] || "", q.options[1] || "", q.options[2] || "", q.options[3] || "", q.options[4] || "",
+        letters[q.answer] || "A", q.explanation, q.source_ref
+      ]);
+    });
+    const csv = "\uFEFF" + rows.map((r) => r.map(cell).join(",")).join("\r\n");
+    downloadFile(`${slugify(state.currentQuiz.title)}.csv`, csv, "text/csv;charset=utf-8");
+    toast("Đã xuất file CSV (mở tốt bằng Excel / Anki)!");
+  }
+
+  function exportWordDoc() {
+    if (!state.currentQuiz) return toast("Chưa có bộ đề để xuất.");
+    const qz = state.currentQuiz;
+    const letters = ["A", "B", "C", "D", "E"];
+    const part1 = qz.questions.map((q, i) => `
+      <p><b>Câu ${i + 1}.</b> ${esc(q.stem)}</p>
+      <ul style="list-style:none;padding-left:14px">
+        ${q.options.map((o, oi) => `<li><b>${letters[oi]}.</b> ${esc(o)}</li>`).join("")}
+      </ul>
+    `).join("");
+    const part2 = qz.questions.map((q, i) => `
+      <p><b>Câu ${i + 1}: ${letters[q.answer]}</b> ${q.source_ref ? `<i>(${esc(q.source_ref)})</i>` : ""}<br>
+      ${esc(q.explanation || "Không có giải thích bổ sung.")}</p>
+    `).join("");
+
+    const docHtml = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><style>
+      body{font-family:"Times New Roman",serif;font-size:13pt;line-height:1.45;color:#111}
+      h1{font-size:16pt;text-align:center} h2{font-size:14pt;border-bottom:1px solid #333;padding-bottom:4px;margin-top:24px}
+    </style></head><body>
+      <h1>${esc(qz.title)}</h1>
+      <p style="text-align:center"><i>Tổng số: ${qz.questions.length} câu trắc nghiệm</i></p>
+      <h2>PHẦN I · ĐỀ THI</h2>${part1}
+      <br clear="all" style="page-break-before:always">
+      <h2>PHẦN II · ĐÁP ÁN &amp; GIẢI THÍCH CHI TIẾT</h2>${part2}
+    </body></html>`;
+    downloadFile(`${slugify(qz.title)}.doc`, "\uFEFF" + docHtml, "application/msword;charset=utf-8");
+    toast("Đã xuất file Word (.doc) gồm 2 phần Đề thi + Đáp án!");
+  }
+
+  async function importJsonFile(file, saveDirectlyToLib) {
+    if (!file) return;
+    try {
+      const txt = await file.text();
+      const parsed = extractJsonBlock(txt);
+      const qz = normalizeQuizData(parsed, file.name.replace(/\.json$/i, ""));
+      state.currentQuiz = qz;
+      if (saveDirectlyToLib) saveCurrentToLibrary();
+      updateBadges();
+      renderEditor();
+      renderLibrary();
+      toast(`Đã nhập bộ đề: ${qz.title} (${qz.questions.length} câu)`);
+    } catch (err) {
+      toast("Lỗi đọc file JSON: " + err.message, 4000);
+    }
+  }
+
+  // ==================== VIEW 3: QUIZ RUNNER ====================
+  function bindQuizEvents() {
+    $("#btnStartPlay").addEventListener("click", () => startQuizSession(null));
+    $("#btnPrevQ").addEventListener("click", () => gotoQ(state.runner.index - 1));
+    $("#btnNextQ").addEventListener("click", () => gotoQ(state.runner.index + 1));
+    $("#btnFlagQ").addEventListener("click", toggleFlagCurrent);
+    $("#btnSubmitExam").addEventListener("click", finishQuizSession);
+    $("#btnQuitQuiz").addEventListener("click", () => {
+      stopTimer();
+      state.runner = null;
+      renderQuizSetup();
+    });
+  }
+
+  function renderQuizSetup() {
+    if (state.runner && !state.runner.finished) return;
+    $("#quizRunner").hidden = true;
+    $("#quizResult").hidden = true;
+    $("#quizSetupCard").hidden = false;
+
+    const qz = state.currentQuiz;
+    if (!qz || !qz.questions.length) {
+      $("#quizReadyTag").textContent = "0 câu hỏi";
+      $("#quizSetupEmpty").hidden = false;
+      $("#quizSetupBody").hidden = true;
+      return;
+    }
+    $("#quizReadyTag").textContent = `${qz.questions.length} câu hỏi`;
+    $("#quizSetupEmpty").hidden = true;
+    $("#quizSetupBody").hidden = false;
+    $("#qsTitle").textContent = qz.title;
+  }
+
+  function shuffleArr(arr) {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+
+  function startQuizSession(subsetQuestions) {
+    const qz = state.currentQuiz;
+    if (!qz || !qz.questions.length) return;
+    const mode = $("#playMode").value;
+    const doShuffleQ = $("#optShuffleQ").checked;
+    const doShuffleOpt = $("#optShuffleOpt").checked;
+    const mins = Math.max(1, parseInt($("#playMinutes").value, 10) || 15);
+
+    let list = (subsetQuestions || qz.questions).map((q) => {
+      const indexed = q.options.map((text, origIdx) => ({ text, isCorrect: origIdx === q.answer }));
+      const finalOpts = doShuffleOpt ? shuffleArr(indexed) : indexed;
+      return {
+        ...q,
+        options: finalOpts.map((o) => o.text),
+        answer: finalOpts.findIndex((o) => o.isCorrect)
+      };
+    });
+    if (doShuffleQ) list = shuffleArr(list);
+
+    stopTimer();
+    state.runner = {
+      title: qz.title + (subsetQuestions ? " (Làm lại câu sai)" : ""),
+      mode,
+      questions: list,
+      answers: Array(list.length).fill(null),
+      flags: Array(list.length).fill(false),
+      index: 0,
+      finished: false,
+      secLeft: mins * 60,
+      timerId: null
+    };
+
+    $("#quizSetupCard").hidden = true;
+    $("#quizResult").hidden = true;
+    $("#quizRunner").hidden = false;
+
+    if (mode === "exam") {
+      $("#qTimer").hidden = false;
+      updateTimerDisplay();
+      state.runner.timerId = setInterval(() => {
+        if (!state.runner || state.runner.finished) return stopTimer();
+        state.runner.secLeft -= 1;
+        updateTimerDisplay();
+        if (state.runner.secLeft <= 0) {
+          toast("Hết giờ làm bài! Hệ thống tự động chấm điểm.");
+          finishQuizSession();
+        }
+      }, 1000);
+    } else {
+      $("#qTimer").hidden = true;
+    }
+    renderQuestion();
+  }
+
+  function stopTimer() {
+    if (state.runner && state.runner.timerId) {
+      clearInterval(state.runner.timerId);
+      state.runner.timerId = null;
+    }
+  }
+
+  function updateTimerDisplay() {
+    const s = Math.max(0, state.runner.secLeft);
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    $("#qTimer").textContent = `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  }
+
+  function gotoQ(newIdx) {
+    const r = state.runner;
+    if (!r) return;
+    r.index = Math.max(0, Math.min(r.questions.length - 1, newIdx));
+    renderQuestion();
+  }
+
+  function toggleFlagCurrent() {
+    const r = state.runner;
+    if (!r) return;
+    r.flags[r.index] = !r.flags[r.index];
+    renderQuestion();
+  }
+
+  function renderQuestion() {
+    const r = state.runner;
+    const q = r.questions[r.index];
+    const picked = r.answers[r.index];
+    const letters = ["A", "B", "C", "D", "E"];
+    const lvText = { easy: "Nhớ / Hiểu", medium: "Vận dụng", hard: "Phân tích" };
+
+    $("#qCounter").textContent = `Câu ${r.index + 1} / ${r.questions.length}`;
+    const lvEl = $("#qLevelBadge");
+    lvEl.textContent = lvText[q.level] || "Vận dụng";
+    lvEl.className = `tag ${q.level || "medium"}`;
+    $("#btnFlagQ").textContent = r.flags[r.index] ? "🚩 Đã cắm cờ" : "🚩 Cắm cờ";
+
+    $("#qStem").textContent = q.stem;
+    const lockedPractice = r.mode === "practice" && picked !== null;
+
+    $("#qOptions").innerHTML = q.options.map((opt, oi) => {
+      let cls = "opt-btn";
+      if (lockedPractice) {
+        if (oi === q.answer) cls += " correct";
+        else if (oi === picked) cls += " wrong";
+      } else if (oi === picked) {
+        cls += " selected";
+      }
+      return `<button class="${cls}" data-oi="${oi}" ${lockedPractice ? "disabled" : ""}>
+        <span class="opt-key">${letters[oi] || oi + 1}</span>
+        <span>${esc(opt)}</span>
+      </button>`;
+    }).join("");
+
+    $$("#qOptions .opt-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        r.answers[r.index] = Number(btn.dataset.oi);
+        renderQuestion();
+      });
+    });
+
+    const fb = $("#qFeedback");
+    if (lockedPractice) {
+      const isOk = picked === q.answer;
+      fb.hidden = false;
+      fb.className = `feedback-box ${isOk ? "ok" : "bad"}`;
+      fb.innerHTML = `
+        <b>${isOk ? "✅ Chính xác!" : `❌ Chưa đúng — Đáp án đúng là ${letters[q.answer]}`}</b>
+        ${q.explanation ? `<div style="margin-top:6px">${esc(q.explanation)}</div>` : ""}
+        ${q.source_ref ? `<div class="small-muted" style="margin-top:6px">📖 Trích dẫn: <b>${esc(q.source_ref)}</b></div>` : ""}
+      `;
+    } else {
+      fb.hidden = true;
+    }
+
+    $("#btnPrevQ").disabled = r.index === 0;
+    $("#btnNextQ").disabled = r.index === r.questions.length - 1;
+
+    // Question grid
+    $("#qGrid").innerHTML = r.questions.map((item, i) => {
+      let cls = "q-dot";
+      if (i === r.index) cls += " cur";
+      if (r.flags[i]) cls += " flag";
+      if (r.answers[i] !== null) {
+        if (r.mode === "practice") cls += (r.answers[i] === item.answer ? " ok" : " bad");
+        else cls += " done";
+      }
+      return `<button class="${cls}" data-gi="${i}">${i + 1}</button>`;
+    }).join("");
+    $$("#qGrid .q-dot").forEach((b) => b.addEventListener("click", () => gotoQ(Number(b.dataset.gi))));
+  }
+
+  function finishQuizSession() {
+    const r = state.runner;
+    if (!r) return;
+    stopTimer();
+    r.finished = true;
+
+    const letters = ["A", "B", "C", "D", "E"];
+    let correct = 0;
+    const wrongList = [];
+    const byLevel = { easy: [0, 0], medium: [0, 0], hard: [0, 0] };
+
+    r.questions.forEach((q, i) => {
+      const lv = byLevel[q.level] ? q.level : "medium";
+      byLevel[lv][1] += 1;
+      if (r.answers[i] === q.answer) {
+        correct += 1;
+        byLevel[lv][0] += 1;
+      } else {
+        wrongList.push(q);
+      }
+    });
+
+    const pct = Math.round((correct / r.questions.length) * 100);
+    const score10 = ((correct / r.questions.length) * 10).toFixed(1);
+
+    $("#quizRunner").hidden = true;
+    const resEl = $("#quizResult");
+    resEl.hidden = false;
+    resEl.innerHTML = `
+      <div class="score-hero">
+        <div>
+          <div class="small-muted">${esc(r.title)}</div>
+          <div class="score-big">${correct}/${r.questions.length} câu đúng (${score10} điểm · ${pct}%)</div>
+          <div class="small-muted" style="margin-top:6px">
+            Nhớ/Hiểu: <b>${byLevel.easy[0]}/${byLevel.easy[1]}</b> ·
+            Vận dụng: <b>${byLevel.medium[0]}/${byLevel.medium[1]}</b> ·
+            Phân tích: <b>${byLevel.hard[0]}/${byLevel.hard[1]}</b>
+          </div>
+        </div>
+        <div class="row-gap wrap">
+          ${wrongList.length ? `<button id="btnRetryWrong" class="btn-primary">🔁 Làm lại ${wrongList.length} câu sai</button>` : ""}
+          <button id="btnRetryAll" class="btn-secondary">↻ Làm lại toàn bộ</button>
+          <button id="btnBackSetup" class="btn-ghost">Cấu hình lại</button>
+        </div>
+      </div>
+
+      <h3>Xem lại chi tiết từng câu</h3>
+      ${r.questions.map((q, i) => {
+        const picked = r.answers[i];
+        const ok = picked === q.answer;
+        return `<div class="review-item ${ok ? "ok" : "bad"}">
+          <div class="row-between wrap">
+            <b>Câu ${i + 1}. ${esc(q.stem)}</b>
+            <span class="tag ${ok ? "easy" : "hard"}">${ok ? "Đúng" : "Sai"}</span>
+          </div>
+          <div class="small-muted" style="margin-top:6px">
+            Bạn chọn: <b>${picked !== null ? `${letters[picked]}. ${esc(q.options[picked])}` : "(Chưa chọn)"}</b><br>
+            Đáp án đúng: <b>${letters[q.answer]}. ${esc(q.options[q.answer])}</b>
+          </div>
+          ${q.explanation ? `<div style="margin-top:6px;font-size:0.9rem">${esc(q.explanation)}</div>` : ""}
+          ${q.source_ref ? `<div class="small-muted" style="margin-top:4px">📖 ${esc(q.source_ref)}</div>` : ""}
+        </div>`;
+      }).join("")}
+    `;
+
+    const btnW = $("#btnRetryWrong");
+    if (btnW) btnW.addEventListener("click", () => startQuizSession(wrongList));
+    $("#btnRetryAll").addEventListener("click", () => startQuizSession(null));
+    $("#btnBackSetup").addEventListener("click", () => { state.runner = null; renderQuizSetup(); });
+  }
+
+  // ==================== VIEW 4: LIBRARY ====================
+  function bindLibraryEvents() {
+    $("#importLibJson").addEventListener("change", (e) => {
+      importJsonFile(e.target.files[0], true);
+      e.target.value = "";
+    });
+  }
+
+  function renderLibrary() {
+    const el = $("#libraryList");
+    if (!state.library.length) {
+      el.innerHTML = `<div class="empty-state">Kho đề đang trống. Sau khi tạo đề ở Bước 1, bấm <b>💾 Lưu vào Kho đề</b> để cất giữ offline.</div>`;
+      return;
+    }
+    el.innerHTML = state.library.map((qz, idx) => `
+      <div class="lib-card">
+        <div>
+          <h3>${esc(qz.title)}</h3>
+          <div class="small-muted" style="margin-top:4px">${qz.questions.length} câu hỏi · ${esc(qz.specSummary || "")}</div>
+          <div class="small-muted">${new Date(qz.updatedAt || qz.createdAt).toLocaleString("vi-VN")}</div>
+        </div>
+        <div class="row-gap wrap">
+          <button class="btn-primary sm" data-play="${idx}">▶ Làm bài</button>
+          <button class="btn-secondary sm" data-edit="${idx}">✏️ Sửa</button>
+          <button class="btn-ghost sm" data-del="${idx}">🗑️</button>
+        </div>
+      </div>
+    `).join("");
+
+    el.querySelectorAll("[data-play]").forEach((b) => b.addEventListener("click", () => {
+      state.currentQuiz = JSON.parse(JSON.stringify(state.library[Number(b.dataset.play)]));
+      state.runner = null;
+      updateBadges();
+      switchView("quiz");
+    }));
+    el.querySelectorAll("[data-edit]").forEach((b) => b.addEventListener("click", () => {
+      state.currentQuiz = JSON.parse(JSON.stringify(state.library[Number(b.dataset.edit)]));
+      updateBadges();
+      switchView("editor");
+    }));
+    el.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", () => {
+      const idx = Number(b.dataset.del);
+      if (!confirm(`Xóa bộ đề "${state.library[idx].title}" khỏi kho?`)) return;
+      state.library.splice(idx, 1);
+      saveJson(STORAGE_KEYS.LIB, state.library);
+      updateBadges();
+      renderLibrary();
+      toast("Đã xóa khỏi Kho đề");
+    }));
+  }
+
+  // ==================== SETTINGS MODAL ====================
+  function bindSettingsEvents() {
+    $("#btnSettings").addEventListener("click", openSettings);
+    $("#btnCloseSettings").addEventListener("click", closeSettings);
+    $("#settingsModal").addEventListener("click", (e) => { if (e.target.id === "settingsModal") closeSettings(); });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeSettings(); });
+
+    $("#apiModelSelect").addEventListener("change", (e) => {
+      $("#customModelField").hidden = e.target.value !== "custom";
+    });
+    $("#btnSaveSettings").addEventListener("click", () => {
+      state.settings.apiKey = $("#apiKeyInput").value.trim();
+      state.settings.model = $("#apiModelSelect").value;
+      state.settings.customModel = $("#customModelInput").value.trim();
+      saveJson(STORAGE_KEYS.SETTINGS, state.settings);
+      renderApiNotice();
+      closeSettings();
+      toast("Đã lưu cài đặt API trên trình duyệt!");
+    });
+    $("#btnClearKey").addEventListener("click", () => {
+      state.settings.apiKey = "";
+      $("#apiKeyInput").value = "";
+      saveJson(STORAGE_KEYS.SETTINGS, state.settings);
+      renderApiNotice();
+      toast("Đã xóa API Key khỏi trình duyệt");
+    });
+  }
+
+  function openSettings() {
+    $("#apiKeyInput").value = state.settings.apiKey || "";
+    $("#apiModelSelect").value = state.settings.model || "gemini-2.5-flash";
+    $("#customModelInput").value = state.settings.customModel || "";
+    $("#customModelField").hidden = $("#apiModelSelect").value !== "custom";
+    $("#settingsModal").hidden = false;
+  }
+  function closeSettings() {
+    $("#settingsModal").hidden = true;
+  }
+
+  function renderApiNotice() {
+    const el = $("#apiKeyNotice");
+    const hasKey = !!(state.settings.apiKey || "").trim();
+    const model = state.settings.model === "custom" ? (state.settings.customModel || "custom") : (state.settings.model || "gemini-2.5-flash");
+    el.innerHTML = hasKey
+      ? `✅ Đã cấu hình Gemini API Key · Model: <b>${esc(model)}</b> (chỉ lưu cục bộ trong trình duyệt)`
+      : `⚠️ Chưa nhập Gemini API Key. Bấm <b>⚙️ Cài đặt</b> ở góc trên để dán key, hoặc chuyển sang tab <b>📋 Không cần API</b>.`;
+  }
+
+  document.addEventListener("DOMContentLoaded", init);
+})();
