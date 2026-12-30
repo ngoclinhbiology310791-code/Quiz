@@ -154,6 +154,9 @@
     if (viewName === "editor") renderEditor();
     if (viewName === "quiz") renderQuizSetup();
     if (viewName === "library") renderLibrary();
+    if (window.PDFQuizOnline && typeof window.PDFQuizOnline.onView === "function") {
+      window.PDFQuizOnline.onView(viewName);
+    }
   }
 
   function updateBadges() {
@@ -1251,7 +1254,9 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
     }
   }
 
-  // ==================== VIEW 3: QUIZ RUNNER ====================
+  // ==================== VIEW 3: QUIZ RUNNER & ANTI-CHEAT PROCTOR ====================
+  let proctorCleanup = null;
+
   function bindQuizEvents() {
     $("#btnStartPlay").addEventListener("click", () => startQuizSession(null));
     $("#btnPrevQ").addEventListener("click", () => gotoQ(state.runner.index - 1));
@@ -1262,14 +1267,28 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
       if (state.runner && !state.runner.finished && state.runner.answers.some((a) => a !== null)) {
         if (!confirm("Thoát phiên làm bài hiện tại?")) return;
       }
+      const wasStudent = state.runner && state.runner.isStudentOnline;
       stopTimer();
+      stopProctoring();
       state.runner = null;
-      renderQuizSetup();
+      if (wasStudent) {
+        switchView("student");
+        if (window.PDFQuizOnline && typeof window.PDFQuizOnline.refreshStudentIntro === "function") {
+          window.PDFQuizOnline.refreshStudentIntro();
+        }
+      } else {
+        renderQuizSetup();
+      }
     });
+    const ackBtn = $("#btnAckCheatWarn");
+    if (ackBtn) {
+      ackBtn.addEventListener("click", () => { $("#cheatWarnModal").hidden = true; });
+    }
   }
 
   function renderQuizSetup() {
     if (state.runner && !state.runner.finished) return;
+    stopProctoring();
     $("#quizRunner").hidden = true;
     $("#quizResult").hidden = true;
     $("#quizSetupCard").hidden = false;
@@ -1303,29 +1322,183 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
     return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
   }
 
-  function startQuizSession(subsetQuestions) {
-    const qz = state.currentQuiz;
-    if (!qz || !qz.questions.length) return;
-    const mode = $("#playMode").value;
-    const doShuffleQ = $("#optShuffleQ").checked;
-    const doShuffleOpt = $("#optShuffleOpt").checked;
-    const mins = Math.max(1, parseInt($("#playMinutes").value, 10) || 15);
+  function updateProctorBadge() {
+    const r = state.runner;
+    const el = $("#qProctorBadge");
+    if (!el) return;
+    if (!r || !r.antiCheat) {
+      el.hidden = true;
+      return;
+    }
+    el.hidden = false;
+    const maxV = r.maxViolations;
+    el.textContent = maxV > 0
+      ? `🛡️ Rời tab: ${r.violations}/${maxV}`
+      : `🛡️ Rời tab: ${r.violations}`;
+    el.className = `tag ${r.violations === 0 ? "easy" : (maxV > 0 && r.violations >= maxV - 1 ? "hard" : "medium")}`;
+  }
 
-    let list = (subsetQuestions || qz.questions).map((q) => {
-      const indexed = q.options.map((text, origIdx) => ({ text, isCorrect: origIdx === q.answer }));
+  function stopProctoring() {
+    document.body.classList.remove("proctor-active");
+    const m = $("#cheatWarnModal");
+    if (m) m.hidden = true;
+    if (typeof proctorCleanup === "function") {
+      proctorCleanup();
+      proctorCleanup = null;
+    }
+  }
+
+  function startProctoring() {
+    stopProctoring();
+    const r = state.runner;
+    if (!r || !r.antiCheat) return;
+
+    document.body.classList.add("proctor-active");
+    let lastViolationTs = 0;
+    let blurTimer = null;
+
+    const recordViolation = (reason) => {
+      if (!state.runner || state.runner.finished || !state.runner.antiCheat) return;
+      const now = Date.now();
+      // Debounce 2500ms so visibilitychange + blur don't double-count the same switch
+      if (now - lastViolationTs < 2500) return;
+      lastViolationTs = now;
+
+      state.runner.violations += 1;
+      state.runner.violationLogs.push({
+        at: new Date().toISOString(),
+        reason
+      });
+      updateProctorBadge();
+
+      const v = state.runner.violations;
+      const maxV = state.runner.maxViolations;
+
+      if (maxV > 0 && v >= maxV) {
+        state.runner.autoSubmittedByCheat = true;
+        toast(`⛔ Bạn đã rời màn hình thi ${v}/${maxV} lần! Hệ thống tự động nộp bài.`, 5000);
+        finishQuizSession(true);
+        return;
+      }
+
+      const warnModal = $("#cheatWarnModal");
+      const warnBody = $("#cheatWarnBody");
+      if (warnModal && warnBody) {
+        const remainMsg = maxV > 0
+          ? `<br>Còn <b>${maxV - v}</b> lần cảnh báo — nếu vi phạm tới lần thứ <b>${maxV}</b>, bài thi sẽ bị <b>tự động nộp ngay lập tức</b>.`
+          : `<br>Số lần rời màn hình của bạn đang được ghi nhận tự động vào bảng điểm.`;
+        warnBody.innerHTML = `Hệ thống phát hiện bạn vừa <b>${esc(reason)}</b> (Vi phạm lần <b>${v}${maxV > 0 ? `/${maxV}` : ""}</b>).${remainMsg}`;
+        warnModal.hidden = false;
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        clearTimeout(blurTimer);
+        recordViolation("chuyển tab / ẩn trình duyệt");
+      }
+    };
+
+    const onBlur = () => {
+      clearTimeout(blurTimer);
+      // Grace period 1200ms to avoid false positives from OS toast/notifications
+      blurTimer = setTimeout(() => {
+        if (!document.hasFocus() && !document.hidden) {
+          recordViolation("rời cửa sổ thi sang ứng dụng khác");
+        }
+      }, 1200);
+    };
+
+    const onFocus = () => {
+      clearTimeout(blurTimer);
+    };
+
+    const blockCopy = (e) => {
+      e.preventDefault();
+      toast("🛡️ Chức năng sao chép bị tắt trong lúc thi.", 1800);
+    };
+
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && ["c", "x", "p", "u"].includes(String(e.key || "").toLowerCase())) {
+        e.preventDefault();
+        toast("🛡️ Phím tắt sao chép / in bị tắt trong lúc thi.", 1800);
+      }
+    };
+
+    const onBeforeUnload = (e) => {
+      if (state.runner && !state.runner.finished) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("copy", blockCopy);
+    document.addEventListener("cut", blockCopy);
+    document.addEventListener("contextmenu", blockCopy);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("beforeunload", onBeforeUnload);
+
+    proctorCleanup = () => {
+      clearTimeout(blurTimer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("copy", blockCopy);
+      document.removeEventListener("cut", blockCopy);
+      document.removeEventListener("contextmenu", blockCopy);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("beforeunload", onBeforeUnload);
+    };
+  }
+
+  function startQuizSession(subsetQuestions, onlineCfg = null) {
+    const qz = onlineCfg ? onlineCfg.exam : state.currentQuiz;
+    if (!qz || !qz.questions.length) return;
+    const mode = onlineCfg ? "exam" : $("#playMode").value;
+    const doShuffleQ = onlineCfg ? (onlineCfg.exam.shuffleQ !== false) : $("#optShuffleQ").checked;
+    const doShuffleOpt = onlineCfg ? (onlineCfg.exam.shuffleOpt !== false) : $("#optShuffleOpt").checked;
+    const mins = onlineCfg
+      ? Math.max(1, parseInt(onlineCfg.exam.minutes, 10) || 20)
+      : Math.max(1, parseInt($("#playMinutes").value, 10) || 15);
+    const antiCheat = onlineCfg ? (onlineCfg.exam.antiCheat !== false) : false;
+    const maxViolations = onlineCfg
+      ? Math.max(0, parseInt(onlineCfg.exam.maxViolations ?? 3, 10) || 0)
+      : 0;
+
+    let list = (subsetQuestions || qz.questions).map((q, qIdx) => {
+      const indexed = q.options.map((text, origIdx) => ({ text, origIdx, isCorrect: origIdx === q.answer }));
       const finalOpts = doShuffleOpt ? shuffleArr(indexed) : indexed;
       return {
         ...q,
+        id: q.id || `q_${qIdx + 1}`,
         options: finalOpts.map((o) => o.text),
+        origOptMap: finalOpts.map((o) => o.origIdx),
+        origAnswer: q.answer,
         answer: finalOpts.findIndex((o) => o.isCorrect)
       };
     });
     if (doShuffleQ) list = shuffleArr(list);
 
     stopTimer();
+    stopProctoring();
     state.runner = {
       title: qz.title + (subsetQuestions ? " (Làm lại câu sai)" : ""),
       mode,
+      isStudentOnline: !!onlineCfg,
+      onlineExam: onlineCfg ? onlineCfg.exam : null,
+      studentInfo: onlineCfg ? onlineCfg.student : null,
+      showExplainAfter: onlineCfg ? (onlineCfg.exam.showExplainAfter !== false) : true,
+      antiCheat,
+      maxViolations,
+      violations: 0,
+      violationLogs: [],
+      autoSubmittedByCheat: false,
+      submitStatus: null,
+      submitError: "",
+      lastSubmissionPayload: null,
       questions: list,
       answers: Array(list.length).fill(null),
       flags: Array(list.length).fill(false),
@@ -1357,6 +1530,9 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
     } else {
       $("#qTimer").hidden = true;
     }
+
+    if (antiCheat) startProctoring();
+    updateProctorBadge();
     renderQuestion();
   }
 
@@ -1397,7 +1573,14 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
     lvEl.textContent = lvText[q.level] || "Vận dụng";
     lvEl.className = `tag ${q.level || "medium"}`;
     $("#btnFlagQ").textContent = r.flags[r.index] ? "🚩 Đã cắm cờ" : "🚩 Cắm cờ";
-    $("#examModeHint").hidden = r.mode !== "exam";
+
+    const hintEl = $("#examModeHint");
+    hintEl.hidden = r.mode !== "exam";
+    if (r.mode === "exam") {
+      hintEl.textContent = r.antiCheat
+        ? `🛡️ Chế độ Giám sát bật: Không chuyển tab hoặc rời cửa sổ thi${r.maxViolations > 0 ? ` (tự động nộp bài ở lần thứ ${r.maxViolations})` : ""}. Đáp án và giải thích hiển thị sau khi nộp bài.`
+        : "🔒 Chế độ Thi thử: Đáp án và giải thích chi tiết sẽ hiển thị đầy đủ sau khi bạn nộp bài.";
+    }
 
     const doneCount = r.answers.filter((a) => a !== null).length;
     $("#qAnsweredStat").textContent = `Đã làm: ${doneCount}/${r.questions.length}`;
@@ -1459,7 +1642,7 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
 
   function finishQuizSession(autoSubmit = false) {
     const r = state.runner;
-    if (!r) return;
+    if (!r || r.finished) return;
     const unanswered = r.answers.filter((a) => a === null).length;
     if (!autoSubmit && r.mode === "exam" && unanswered > 0) {
       if (!confirm(`Bạn còn ${unanswered}/${r.questions.length} câu chưa chọn đáp án. Bạn vẫn muốn nộp bài và xem giải thích chi tiết?`)) {
@@ -1467,13 +1650,20 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
       }
     }
     stopTimer();
+    stopProctoring();
     r.finished = true;
     r.elapsedSec = Math.max(1, Math.round((Date.now() - r.startedAt) / 1000));
     r.reviewFilter = "all";
 
     $("#quizRunner").hidden = true;
     $("#quizResult").hidden = false;
-    renderQuizResult();
+    if (r.isStudentOnline && window.PDFQuizOnline && typeof window.PDFQuizOnline.submitStudentResult === "function") {
+      r.submitStatus = "sending";
+      renderQuizResult();
+      window.PDFQuizOnline.submitStudentResult(r);
+    } else {
+      renderQuizResult();
+    }
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -1538,8 +1728,24 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
       return true;
     });
 
+    const syncBanner = r.isStudentOnline
+      ? (r.submitStatus === "sent"
+          ? `<div class="sub-sync-banner ok">✅ Đã tự động gửi bảng điểm của <b>${esc(r.studentInfo?.name || "")}</b> lên hệ thống thành công!</div>`
+          : r.submitStatus === "sending"
+            ? `<div class="sub-sync-banner">⏳ Đang gửi kết quả bài làm của <b>${esc(r.studentInfo?.name || "")}</b> lên bảng điểm online...</div>`
+            : r.submitStatus === "error"
+              ? `<div class="sub-sync-banner bad">⚠️ Chưa gửi được điểm lên hệ thống: ${esc(r.submitError || "Lỗi mạng")} <button id="btnRetrySyncSub" class="btn-secondary sm" style="margin-left:8px">🔄 Gửi lại điểm</button></div>`
+              : "")
+      : "";
+
+    const cheatBanner = r.antiCheat && r.violations > 0
+      ? `<div class="sub-sync-banner bad">${r.autoSubmittedByCheat ? "⛔ <b>Bài thi đã bị tự động nộp</b> do vượt quá số lần rời màn hình cho phép" : "⚠️ <b>Cảnh báo giám sát</b>"}: Ghi nhận <b>${r.violations} lần</b> chuyển tab / rời cửa sổ thi (đã lưu vào bảng điểm).</div>`
+      : "";
+
     const resEl = $("#quizResult");
     resEl.innerHTML = `
+      ${syncBanner}
+      ${cheatBanner}
       <div class="score-hero">
         <div>
           <div class="small-muted">${esc(r.title)} · Thời gian: <b>${formatDuration(r.elapsedSec)}</b>${skipped ? ` · Bỏ trống: <b>${skipped}</b>` : ""}</div>
@@ -1551,15 +1757,16 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
           </div>
         </div>
         <div class="row-gap wrap">
-          ${wrongList.length ? `<button id="btnRetryWrong" class="btn-primary">🔁 Làm lại ${wrongList.length} câu sai</button>` : ""}
-          <button id="btnRetryAll" class="btn-secondary">↻ Làm lại toàn bộ</button>
-          <button id="btnExportResultDoc" class="btn-ghost">📄 Xuất bài làm &amp; giải thích (.doc)</button>
-          <button id="btnBackSetup" class="btn-ghost">Cấu hình lại</button>
+          ${!r.isStudentOnline && wrongList.length ? `<button id="btnRetryWrong" class="btn-primary">🔁 Làm lại ${wrongList.length} câu sai</button>` : ""}
+          ${!r.isStudentOnline ? `<button id="btnRetryAll" class="btn-secondary">↻ Làm lại toàn bộ</button>` : ""}
+          ${r.showExplainAfter ? `<button id="btnExportResultDoc" class="btn-ghost">📄 Xuất bài làm &amp; giải thích (.doc)</button>` : ""}
+          ${!r.isStudentOnline ? `<button id="btnBackSetup" class="btn-ghost">Cấu hình lại</button>` : `<button id="btnBackStudentIntro" class="btn-secondary">← Quay về phòng thi</button>`}
         </div>
       </div>
 
       <div class="analysis-banner">📊 <b>Đánh giá tổng kết:</b> ${analysisMsg}</div>
 
+      ${r.showExplainAfter ? `
       <div class="row-between wrap">
         <h3>💡 Giải thích chi tiết từng câu sau khi kết thúc bài</h3>
         <div class="review-filters">
@@ -1607,6 +1814,8 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
           </div>
         </div>
       `).join("") : `<div class="empty-state">Không có câu hỏi nào trong mục lọc này.</div>`}
+    
+      ` : `<div class="empty-state">🔒 Người ra đề đã tắt chế độ hiển thị đáp án chi tiết cho kỳ thi này. Điểm của bạn đã được ghi nhận vào bảng điểm.</div>`}
     `;
 
     resEl.querySelectorAll("[data-rf]").forEach((btn) => {
@@ -1617,9 +1826,24 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
     });
     const btnW = $("#btnRetryWrong");
     if (btnW) btnW.addEventListener("click", () => startQuizSession(wrongList));
-    $("#btnRetryAll").addEventListener("click", () => startQuizSession(null));
-    $("#btnExportResultDoc").addEventListener("click", exportExamResultDoc);
-    $("#btnBackSetup").addEventListener("click", () => { state.runner = null; renderQuizSetup(); });
+    const btnAll = $("#btnRetryAll");
+    if (btnAll) btnAll.addEventListener("click", () => startQuizSession(null));
+    const btnDoc = $("#btnExportResultDoc");
+    if (btnDoc) btnDoc.addEventListener("click", exportExamResultDoc);
+    const btnBack = $("#btnBackSetup");
+    if (btnBack) btnBack.addEventListener("click", () => { state.runner = null; renderQuizSetup(); });
+    const btnStuBack = $("#btnBackStudentIntro");
+    if (btnStuBack) btnStuBack.addEventListener("click", () => {
+      state.runner = null;
+      switchView("student");
+      if (window.PDFQuizOnline && typeof window.PDFQuizOnline.refreshStudentIntro === "function") {
+        window.PDFQuizOnline.refreshStudentIntro();
+      }
+    });
+    const btnRetrySync = $("#btnRetrySyncSub");
+    if (btnRetrySync && window.PDFQuizOnline) {
+      btnRetrySync.addEventListener("click", () => window.PDFQuizOnline.retryStudentSubmit(r));
+    }
   }
 
   function exportExamResultDoc() {
@@ -1800,5 +2024,23 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
       : `⚠️ Chưa nhập Gemini API Key. Bấm <b>⚙️ Cài đặt</b> ở góc trên để dán key, hoặc chuyển sang tab <b>📋 Không cần API</b>.`;
   }
 
-  document.addEventListener("DOMContentLoaded", init);
+  window.PDFQuizCore = {
+    state,
+    STORAGE_KEYS,
+    $, $$,
+    esc, uid, toast,
+    loadJson, saveJson,
+    switchView, updateBadges,
+    renderEditor, renderLibrary,
+    openSettings, closeSettings,
+    startQuizSession, renderQuizResult,
+    downloadFile, slugify, formatDuration
+  };
+
+  document.addEventListener("DOMContentLoaded", () => {
+    init();
+    if (window.PDFQuizOnline && typeof window.PDFQuizOnline.init === "function") {
+      window.PDFQuizOnline.init();
+    }
+  });
 })();

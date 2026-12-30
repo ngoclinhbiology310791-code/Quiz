@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>PDF Quiz Studio v1.2 — Tạo & Tùy Biến Đề Trắc Nghiệm Từ PDF</title>
+  <title>PDF Quiz Studio v1.4 — Tạo Đề PDF, Thi Online 1 Lượt &amp; Chống Chuyển Tab</title>
   <meta name="theme-color" content="#0f172a">
   <meta name="description" content="Web app nhẹ chạy trên GitHub Pages giúp trích xuất PDF, tùy biến chuẩn đề trắc nghiệm khoa học, ôn tập và xuất đề thi.">
   <link rel="manifest" href="manifest.json">
@@ -25,6 +25,8 @@
       <button class="nav-btn" data-view="editor">2. Duyệt &amp; Sửa đề <span id="badgeCount" class="pill">0</span></button>
       <button class="nav-btn" data-view="quiz">3. Làm bài &amp; Thi thử</button>
       <button class="nav-btn" data-view="library">4. Kho đề <span id="badgeLib" class="pill">0</span></button>
+      <button class="nav-btn" data-view="bank">5. Ngân hàng &amp; Xuất link <span id="badgeBankSel" class="pill">0</span></button>
+      <button class="nav-btn" data-view="scores">6. Bảng điểm Online</button>
     </nav>
     <div class="top-actions">
       <button id="btnSettings" class="btn-ghost" title="Cài đặt API Key &amp; Mẫu chuẩn đề">⚙️ Cài đặt</button>
@@ -216,6 +218,7 @@
           <div class="row-gap wrap">
             <button id="btnAddQ" class="btn-secondary sm">➕ Thêm câu</button>
             <button id="btnSaveToLib" class="btn-primary sm">💾 Lưu vào Kho đề</button>
+            <button id="btnPublishFromEd" class="btn-secondary sm">🚀 Xuất link thi</button>
             <button id="btnStartFromEd" class="btn-success sm">▶ Làm bài ngay</button>
           </div>
         </div>
@@ -284,6 +287,7 @@
                 <span id="qLevelBadge" class="tag">Vận dụng</span>
               </div>
               <div class="row-gap">
+                <span id="qProctorBadge" class="tag" hidden>🛡️ Giám sát: 0</span>
                 <span id="qTimer" class="timer" hidden>15:00</span>
                 <button id="btnFlagQ" class="btn-ghost sm">🚩 Cắm cờ</button>
               </div>
@@ -335,6 +339,178 @@
         <div id="libraryList" class="lib-grid" style="margin-top:14px"></div>
       </div>
     </section>
+
+    <!-- ==================== VIEW 5: NGÂN HÀNG & XUẤT LINK ONLINE ==================== -->
+    <section id="view-bank" class="view">
+      <div class="bank-layout">
+        <!-- Cột trái: Ngân hàng câu hỏi & chọn lọc -->
+        <div class="card">
+          <div class="row-between wrap">
+            <div>
+              <h2>🏦 Ngân hàng câu hỏi</h2>
+              <div id="bankSummary" class="small-muted">Tổng hợp câu hỏi từ Kho đề và bộ đề đang mở.</div>
+            </div>
+            <div class="row-gap wrap">
+              <button id="btnBankSelectAll" class="btn-ghost sm">☑ Chọn đang lọc</button>
+              <button id="btnBankClearSel" class="btn-ghost sm">☐ Bỏ chọn hết</button>
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <select id="bankFilterQuiz">
+              <option value="all">Tất cả bộ đề</option>
+            </select>
+            <select id="bankFilterLevel">
+              <option value="all">Tất cả mức độ</option>
+              <option value="easy">Nhớ / Hiểu (Dễ)</option>
+              <option value="medium">Vận dụng (TB)</option>
+              <option value="hard">Phân tích (Khó)</option>
+            </select>
+            <input type="search" id="bankSearch" placeholder="Tìm từ khóa, trích dẫn trang...">
+          </div>
+
+          <!-- Rút câu ngẫu nhiên theo ma trận -->
+          <div class="matrix-box">
+            <div class="checks-title">🎲 Rút ngẫu nhiên theo ma trận (từ các câu đang lọc)</div>
+            <div class="matrix-row">
+              <label class="field"><span>Nhớ/Hiểu</span><input type="number" id="drawEasy" min="0" value="5"></label>
+              <label class="field"><span>Vận dụng</span><input type="number" id="drawMed" min="0" value="10"></label>
+              <label class="field"><span>Phân tích</span><input type="number" id="drawHard" min="0" value="5"></label>
+              <div class="field-btn"><button id="btnBankRandomDraw" class="btn-secondary sm">🎲 Rút tự động</button></div>
+            </div>
+          </div>
+
+          <div id="bankList" class="bank-list"></div>
+        </div>
+
+        <!-- Cột phải: Cấu hình phòng thi & Xuất link 1-click -->
+        <aside class="card sticky-panel">
+          <div class="card-head">
+            <h2>🚀 Xuất link thi Online</h2>
+            <span id="bankSelTag" class="tag accent">0 câu</span>
+          </div>
+
+          <div id="fbStatusNotice" class="api-note"></div>
+
+          <div id="bankSelBreakdown" class="small-muted" style="margin-bottom:10px">
+            Chưa chọn câu nào. Hãy tick câu bên trái hoặc bấm <b>Rút tự động</b>.
+          </div>
+
+          <label class="field">
+            <span>Tên kỳ thi / Đề thi online</span>
+            <input type="text" id="pubTitle" placeholder="VD: Kiểm tra Tăng huyết áp ESC 2024 - Lớp A">
+          </label>
+
+          <div class="form-row">
+            <label class="field">
+              <span>Thời gian làm (phút)</span>
+              <input type="number" id="pubMinutes" min="1" max="180" value="20">
+            </label>
+            <label class="field">
+              <span>Mã vào phòng (tùy chọn)</span>
+              <input type="text" id="pubAccessCode" placeholder="Để trống = mở tự do">
+            </label>
+          </div>
+
+          <div class="checks-box" style="margin-bottom:12px">
+            <label class="chk"><input type="checkbox" id="pubShuffleQ" checked> Trộn ngẫu nhiên thứ tự câu hỏi mỗi thí sinh</label>
+            <label class="chk"><input type="checkbox" id="pubShuffleOpt" checked> Trộn ngẫu nhiên phương án A/B/C/D</label>
+            <label class="chk"><input type="checkbox" id="pubShowExplain" checked> Hiện đáp án &amp; giải thích chi tiết sau khi nộp bài</label>
+            <label class="chk"><input type="checkbox" id="pubRequireId" checked> Yêu cầu thí sinh nhập Mã học viên / Đơn vị / Lớp</label>
+            <label class="chk"><input type="checkbox" id="pubLimitOne" checked> <b>Giới hạn 1 lượt thi / thí sinh</b> (khóa theo thiết bị &amp; Họ tên/Mã trên Firebase)</label>
+            <label class="chk"><input type="checkbox" id="pubAntiCheat" checked> <b>Chống chuyển tab &amp; chống sao chép</b> trong lúc thi (cảnh báo &amp; ghi nhật ký vi phạm)</label>
+          </div>
+
+          <label class="field" id="pubMaxViolField">
+            <span>Xử lý khi thí sinh rời tab / rời cửa sổ thi</span>
+            <select id="pubMaxViolations">
+              <option value="3" selected>Cảnh báo · Tự động nộp bài ở lần vi phạm thứ 3</option>
+              <option value="2">Nghiêm ngặt · Tự động nộp bài ở lần vi phạm thứ 2</option>
+              <option value="5">Nới lỏng · Tự động nộp bài ở lần vi phạm thứ 5</option>
+              <option value="0">Chỉ cảnh báo &amp; ghi nhận vào bảng điểm (không tự nộp)</option>
+            </select>
+          </label>
+
+          <button id="btnPublishFirebase" class="btn-primary full">🚀 Xuất bản Firebase &amp; Tạo link 1-click</button>
+          <button id="btnSendSelToEditor" class="btn-ghost full sm" style="margin-top:8px">✏️ Đưa câu đã chọn sang Duyệt &amp; Sửa đề</button>
+
+          <div id="pubResultBox" class="pub-result" hidden></div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 6: BẢNG ĐIỂM ONLINE ==================== -->
+    <section id="view-scores" class="view">
+      <div class="card">
+        <div class="row-between wrap">
+          <div>
+            <h2>📊 Bảng điểm &amp; Quản lý Phòng thi Online (Firebase)</h2>
+            <div class="small-muted">Tự động thu kết quả thí sinh theo thời gian thực, phân tích câu hay sai và xuất Excel (.csv).</div>
+          </div>
+          <div class="row-gap wrap">
+            <button id="btnSyncExams" class="btn-secondary sm">🔄 Tải lại danh sách kỳ thi</button>
+            <button id="btnGoFirebaseCfg" class="btn-ghost sm">🔥 Cấu hình Firebase</button>
+          </div>
+        </div>
+
+        <div id="scoresFbWarn" class="api-note" style="margin-top:12px" hidden></div>
+
+        <div class="scores-layout" style="margin-top:14px">
+          <div class="scores-sidebar">
+            <h3 style="margin-bottom:8px">Các kỳ thi đã xuất bản</h3>
+            <div id="publishedExamList" class="pub-exam-list"></div>
+          </div>
+          <div class="scores-main">
+            <div id="scoresDetailArea">
+              <div class="empty-state">Chọn một kỳ thi ở cột bên trái để xem bảng điểm, thống kê câu hay sai và chi tiết bài làm của từng thí sinh.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW STUDENT: PHÒNG THI THÍ SINH (?exam=...) ==================== -->
+    <section id="view-student" class="view">
+      <div id="studentLoading" class="card" hidden>
+        <div class="empty-state">⏳ Đang tải đề thi từ hệ thống...</div>
+      </div>
+
+      <div id="studentIntro" class="card student-card" hidden>
+        <div class="card-head">
+          <span class="tag accent">PHÒNG THI TRỰC TUYẾN</span>
+          <span id="stuExamCodeTag" class="tag">MÃ ĐỀ</span>
+        </div>
+        <h2 id="stuExamTitle" style="font-size:1.35rem;margin-bottom:6px"></h2>
+        <div id="stuExamMeta" class="small-muted" style="margin-bottom:14px"></div>
+
+        <div id="stuClosedBanner" class="feedback-box bad" hidden>
+          🔒 <b>Phòng thi này hiện đã đóng.</b> Bạn không thể bắt đầu hoặc nộp bài mới lúc này.
+        </div>
+
+        <div id="stuAlreadyDoneBanner" class="feedback-box ok" hidden></div>
+
+        <div id="stuFormWrap">
+          <div class="form-row">
+            <label class="field">
+              <span>Họ và tên thí sinh *</span>
+              <input type="text" id="stuNameInput" placeholder="Nhập họ và tên đầy đủ...">
+            </label>
+            <label class="field" id="stuIdField">
+              <span id="stuIdLabel">Mã học viên / Đơn vị / Lớp</span>
+              <input type="text" id="stuIdInput" placeholder="VD: Khoa Nội · K45...">
+            </label>
+          </div>
+          <label class="field" id="stuPinField" hidden>
+            <span>Mã mở phòng thi *</span>
+            <input type="text" id="stuPinInput" placeholder="Nhập mã vào phòng do người ra đề cung cấp">
+          </label>
+          <div id="stuRulesNotice" class="exam-hint">
+            ⏱️ Đồng hồ bắt đầu đếm ngược ngay khi bấm Bắt đầu. Đáp án và giải thích chi tiết sẽ hiển thị sau khi bạn nộp bài.
+          </div>
+          <button id="btnStudentStart" class="btn-primary full" style="margin-top:8px">▶ Bắt đầu làm bài thi</button>
+        </div>
+      </div>
+    </section>
   </main>
 
   <!-- ==================== MODAL CÀI ĐẶT API ==================== -->
@@ -366,6 +542,37 @@
         <span>Tên model tùy chỉnh</span>
         <input type="text" id="customModelInput" placeholder="VD: gemini-2.5-flash-preview-...">
       </label>
+      <hr class="divider">
+      <h3 style="margin:6px 0 8px">🔥 Kết nối Firebase Realtime Database (Link thi &amp; Bảng điểm)</h3>
+      <p class="small-muted" style="margin:0 0 8px">Chỉ cần dán <b>Database URL</b> của Firebase Realtime Database (miễn phí). Bấm lưu là có thể xuất link ngắn 1-click &amp; thu bảng điểm tự động.</p>
+      <label class="field">
+        <span>Firebase Realtime Database URL</span>
+        <div class="row-gap">
+          <input type="text" id="firebaseUrlInput" placeholder="https://ten-du-an-default-rtdb.asia-southeast1.firebasedatabase.app" style="flex:1">
+          <button id="btnTestFirebase" type="button" class="btn-secondary sm">🔌 Kiểm tra</button>
+        </div>
+        <span id="fbTestStatus" class="small-muted"></span>
+      </label>
+
+      <details class="rules-details">
+        <summary>📋 Xem &amp; Copy Security Rules chuẩn cho Firebase (không hết hạn 30 ngày)</summary>
+        <pre id="fbRulesCode" class="code-block">{
+  "rules": {
+    "exams": {
+      ".read": true,
+      "$examId": { ".write": true }
+    },
+    "submissions": {
+      "$examId": {
+        ".read": true,
+        ".write": true
+      }
+    }
+  }
+}</pre>
+        <button id="btnCopyFbRules" type="button" class="btn-ghost sm">📋 Copy Rules dán vào Firebase Console</button>
+      </details>
+
       <div class="row-between" style="margin-top:14px">
         <button id="btnClearKey" class="btn-ghost sm">Xóa Key</button>
         <button id="btnSaveSettings" class="btn-primary">💾 Lưu cài đặt</button>
@@ -373,8 +580,34 @@
     </div>
   </div>
 
+  <!-- ==================== MODAL XEM CHI TIẾT BÀI LÀM THÍ SINH ==================== -->
+  <div id="subDetailModal" class="modal" hidden>
+    <div class="modal-card modal-wide">
+      <div class="card-head">
+        <h2 id="subModalTitle">Chi tiết bài làm</h2>
+        <button id="btnCloseSubModal" class="btn-ghost sm">✕</button>
+      </div>
+      <div id="subModalBody" class="sub-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL CẢNH BÁO CHUYỂN TAB ==================== -->
+  <div id="cheatWarnModal" class="modal" hidden>
+    <div class="modal-card cheat-modal-card">
+      <div class="card-head">
+        <h2 style="color:var(--bad)">⚠️ Cảnh báo rời màn hình thi</h2>
+      </div>
+      <div id="cheatWarnBody" style="font-size:0.95rem;line-height:1.55"></div>
+      <div style="margin-top:14px;text-align:right">
+        <button id="btnAckCheatWarn" class="btn-primary">Tôi đã hiểu · Quay lại làm bài</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast" hidden></div>
 
+  <script src="config.js"></script>
   <script src="app.js"></script>
+  <script src="firebase-exam.js"></script>
 </body>
 </html>
