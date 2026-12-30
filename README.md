@@ -1,4 +1,4 @@
-# PDF Quiz Studio v1.4 — Tạo Đề Từ PDF, Ngân Hàng Câu Hỏi & Phòng Thi Online (Firebase)
+# PDF Quiz Studio v1.4.1 — Tạo Đề Từ PDF, Ngân Hàng Câu Hỏi & Phòng Thi Online (Firebase)
 
 Ứng dụng web tĩnh 100% (HTML/CSS/JS thuần, không cần server backend hay build tool), chạy trực tiếp trên **GitHub Pages**, hỗ trợ trích xuất PDF, tùy biến chuẩn đề, quản lý Ngân hàng câu hỏi, xuất **link thi online 1-click qua Firebase** và tự động thu **Bảng điểm + Phân tích câu hay sai**.
 
@@ -48,3 +48,6 @@
   - Phát hiện chuyển tab / ẩn trình duyệt (`visibilitychange`) và rời cửa sổ sang app khác (`window.blur` có độ trễ 1,2 giây chống báo nhầm thông báo hệ thống; chống đếm trùng 2,5 giây).
   - Tắt bôi đen văn bản, chuột phải, `Ctrl+C` / `Ctrl+P` trong khung đề thi.
   - Tùy chọn ngưỡng tự động nộp bài (2, 3, 5 lần hoặc chỉ ghi nhận không tự nộp); hiện thanh đếm vi phạm trực tiếp và lưu nhật ký giờ vi phạm vào Bảng điểm + file Excel `.csv`.
+
+## Cập nhật v1.4.1
+- **Chuẩn hóa văn phong câu hỏi chuyên nghiệp:** Bổ sung ô **Hội / Tổ chức / Sách chuẩn trích dẫn** và quy chuẩn mặc định cấm AI nhắc số bảng/hình/mục/trang (như *"Theo Bảng 5..."*) trong thân câu hỏi; chỉ nêu tên chính thức của Hội/Tổ chức/Tài liệu trong câu hỏi, còn vị trí trang/bảng cụ thể đưa gọn vào phần giải thích (`source_ref`) sau khi nộp bài.

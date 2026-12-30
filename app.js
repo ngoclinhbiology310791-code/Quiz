@@ -19,6 +19,7 @@
       options: 4,
       bloom: "applied",
       strictSource: true,
+      noLayoutRef: true,
       citePage: true,
       goodDistractors: true,
       explainDetail: true,
@@ -34,6 +35,7 @@
       options: 4,
       bloom: "balanced",
       strictSource: true,
+      noLayoutRef: true,
       citePage: true,
       goodDistractors: true,
       explainDetail: true,
@@ -49,6 +51,7 @@
       options: 4,
       bloom: "hard",
       strictSource: true,
+      noLayoutRef: true,
       citePage: true,
       goodDistractors: true,
       explainDetail: true,
@@ -341,10 +344,12 @@
     return {
       domain: $("#specDomain").value,
       lang: $("#specLang").value,
+      sourceOrg: ($("#specSourceOrg") ? $("#specSourceOrg").value : "").trim(),
       count: Math.min(50, Math.max(1, parseInt($("#specCount").value, 10) || 10)),
       options: parseInt($("#specOptions").value, 10) || 4,
       bloom: $("#specBloom").value,
       strictSource: $("#ruleStrictSource").checked,
+      noLayoutRef: $("#ruleNoLayoutRef") ? $("#ruleNoLayoutRef").checked : true,
       citePage: $("#ruleCitePage").checked,
       goodDistractors: $("#ruleGoodDistractors").checked,
       explainDetail: $("#ruleExplainDetail").checked,
@@ -356,10 +361,12 @@
   function applyPreset(p) {
     $("#specDomain").value = p.domain || "general";
     $("#specLang").value = p.lang || "Tiếng Việt";
+    if ($("#specSourceOrg") && typeof p.sourceOrg === "string") $("#specSourceOrg").value = p.sourceOrg;
     $("#specCount").value = p.count || 10;
     $("#specOptions").value = String(p.options || 4);
     $("#specBloom").value = p.bloom || "balanced";
     $("#ruleStrictSource").checked = p.strictSource !== false;
+    if ($("#ruleNoLayoutRef")) $("#ruleNoLayoutRef").checked = p.noLayoutRef !== false;
     $("#ruleCitePage").checked = p.citePage !== false;
     $("#ruleGoodDistractors").checked = p.goodDistractors !== false;
     $("#ruleExplainDetail").checked = p.explainDetail !== false;
@@ -393,9 +400,15 @@
     };
     const rules = [];
     if (spec.strictSource) rules.push("TUYỆT ĐỐI chỉ sử dụng kiến thức có trong tài liệu được cung cấp; không bịa đặt số liệu hoặc kiến thức ngoài tài liệu.");
-    if (spec.citePage) rules.push("BẮT BUỘC ghi rõ nguồn trích dẫn (số trang [Trang X] hoặc tên mục trong tài liệu) vào trường source_ref cho từng câu.");
+    if (spec.noLayoutRef) {
+      const orgHint = spec.sourceOrg
+        ? `hãy dẫn tên nguồn chuẩn là "${spec.sourceOrg}" (VD: "Theo ${spec.sourceOrg}, ...")`
+        : `CHỈ nêu tên chính thức của Hội / Tổ chức / Khuyến cáo / Sách / Văn bản được nhắc trong tài liệu (VD: "Theo khuyến cáo ESC 2024...", "Theo hướng dẫn của Bộ Y tế...", "Theo giáo trình...")`;
+      rules.push(`VĂN PHONG CÂU HỎI CHUYÊN NGHIỆP (BẮT BUỘC): Thân câu hỏi (trường stem) phải đứng độc lập như đề thi chính thức. TUYỆT ĐỐI KHÔNG nhắc vị trí cục bộ hay bố cục tài liệu trong thân câu hỏi — CẤM viết các cụm như "Theo Bảng 5", "Theo Bảng 6", "Theo Hình 2", "Theo Mục 4.1", "Theo trang 12", "Theo tài liệu trên", "Theo đoạn văn". Khi cần nêu căn cứ trong câu hỏi, ${orgHint}.`);
+    }
+    if (spec.citePage) rules.push("BẮT BUỘC ghi vị trí tra cứu chi tiết (tên Hội/tài liệu kèm số trang [Trang X], bảng hoặc mục liên quan) vào RIÊNG trường source_ref để hiển thị sau khi thi — KHÔNG đưa số trang/số bảng vào thân câu hỏi.");
     if (spec.goodDistractors) rules.push("Các phương án nhiễu phải hợp lý về mặt học thuật, có độ dài và cấu trúc ngữ pháp tương đương đáp án đúng; TUYỆT ĐỐI KHÔNG dùng 'Tất cả đều đúng', 'Tất cả đều sai', hoặc 'Cả A và B'.");
-    if (spec.explainDetail) rules.push("Trường explanation giải thích súc tích vì sao đáp án đúng và chỉ ra điểm sai của phương án nhiễu dễ nhầm nhất.");
+    if (spec.explainDetail) rules.push("Trường explanation giải thích súc tích vì sao đáp án đúng và chỉ ra điểm sai của phương án nhiễu dễ nhầm nhất (có thể nhắc rõ căn cứ của Hội/tài liệu).");
     if (spec.caseBased) rules.push("Ưu tiên xây dựng thân câu hỏi dạng tình huống thực tế / ca lâm sàng ngắn yêu cầu vận dụng kiến thức trong tài liệu.");
     if (spec.custom) rules.push("Yêu cầu bổ sung của người ra đề: " + spec.custom);
 
@@ -406,6 +419,7 @@
     let prompt = `Bạn là chuyên gia khảo thí và biên soạn câu hỏi trắc nghiệm chuẩn khoa học.
 Hãy biên soạn một bộ đề trắc nghiệm dựa trên tài liệu được cung cấp với các quy chuẩn sau:
 - Tiêu đề bộ đề: ${title}
+- Nguồn chuẩn trích dẫn trong câu hỏi: ${spec.sourceOrg || "Tự nhận diện tên chính thức của Hội / Tổ chức / Khuyến cáo / Sách từ tài liệu"}
 - Lĩnh vực: ${domainMap[spec.domain] || domainMap.general}
 - Ngôn ngữ: ${spec.lang}
 - Số lượng câu hỏi: ĐÚNG ${overrideCount || spec.count} câu.${batchNote ? "\n- Ghi chú phạm vi đợt: " + batchNote : ""}
@@ -421,7 +435,7 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
   "questions": [
     {
       "level": "easy | medium | hard",
-      "stem": "Nội dung câu hỏi đầy đủ, rõ ràng",
+      "stem": "Nội dung câu hỏi độc lập, chuyên nghiệp (chỉ nêu tên Hội/Tổ chức/Sách nếu cần, KHÔNG ghi số bảng/hình/mục/trang)",
       "options": ["Phương án 1", "Phương án 2", "Phương án 3", "Phương án 4"],
       "answer": 0,
       "explanation": "Giải thích chi tiết dựa theo tài liệu",

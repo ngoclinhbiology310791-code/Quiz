@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>PDF Quiz Studio v1.4 — Tạo Đề PDF, Thi Online 1 Lượt &amp; Chống Chuyển Tab</title>
+  <title>PDF Quiz Studio v1.4.1 — Tạo Đề PDF Chuẩn Chuyên Nghiệp &amp; Thi Online</title>
   <meta name="theme-color" content="#0f172a">
   <meta name="description" content="Web app nhẹ chạy trên GitHub Pages giúp trích xuất PDF, tùy biến chuẩn đề trắc nghiệm khoa học, ôn tập và xuất đề thi.">
   <link rel="manifest" href="manifest.json">
@@ -95,10 +95,16 @@
             </div>
           </div>
 
-          <label class="field">
-            <span>Tên bộ đề</span>
-            <input type="text" id="quizTitle" placeholder="VD: Trắc nghiệm Tăng huyết áp ESC 2024 - Chương 1">
-          </label>
+          <div class="form-row">
+            <label class="field">
+              <span>Tên bộ đề</span>
+              <input type="text" id="quizTitle" placeholder="VD: Trắc nghiệm Tăng huyết áp ESC 2024">
+            </label>
+            <label class="field">
+              <span>Hội / Tổ chức / Sách chuẩn trích dẫn (tùy chọn)</span>
+              <input type="text" id="specSourceOrg" placeholder="VD: ESC 2024, Bộ Y tế 2024... (trống = tự nhận diện)">
+            </label>
+          </div>
 
           <div class="form-row">
             <label class="field">
@@ -150,7 +156,8 @@
           <div class="checks-box">
             <div class="checks-title">Quy chuẩn chất lượng câu hỏi</div>
             <label class="chk"><input type="checkbox" id="ruleStrictSource" checked> Bám sát 100% tài liệu PDF, tuyệt đối không bịa kiến thức ngoài nguồn</label>
-            <label class="chk"><input type="checkbox" id="ruleCitePage" checked> Bắt buộc ghi trích dẫn số trang / mục nguồn (<code>source_ref</code>) cho mỗi câu</label>
+            <label class="chk"><input type="checkbox" id="ruleNoLayoutRef" checked> <b>Câu hỏi chuyên nghiệp:</b> thân câu hỏi CHỈ nêu tên Hội / Tổ chức / Sách, <b>không nhắc số bảng, hình, mục hay trang</b> (VD: cấm "Theo Bảng 5...")</label>
+            <label class="chk"><input type="checkbox" id="ruleCitePage" checked> Ghi vị trí tra cứu chi tiết (số trang / bảng / mục) vào riêng mục giải thích sau khi thi (<code>source_ref</code>)</label>
             <label class="chk"><input type="checkbox" id="ruleGoodDistractors" checked> Phương án nhiễu hợp lý, tương đương độ dài, cấm "Tất cả đều đúng/sai"</label>
             <label class="chk"><input type="checkbox" id="ruleExplainDetail" checked> Giải thích rõ vì sao đáp án đúng và vì sao phương án nhiễu sai</label>
             <label class="chk"><input type="checkbox" id="ruleCaseBased"> Ưu tiên câu hỏi tình huống / ca thực tế ứng dụng kiến thức</label>
