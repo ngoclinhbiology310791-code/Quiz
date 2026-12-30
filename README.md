@@ -22,3 +22,7 @@
 ## Cập nhật v1.1
 - Đổi model mặc định sang `gemini-3.5-flash-lite` và bổ sung nút **🔄 Quét model** trực tiếp từ API Key.
 - Bổ sung cơ chế **tự động chia đợt sinh đề (10–12 câu/đợt)** kèm chia đều các trang PDF và tự thử lại khi gặp lỗi 429, giúp tạo 30–50 câu từ tài liệu 100 trang không bị cắt cụt JSON.
+
+## Cập nhật v1.2
+- **Chống dừng giữa chừng khi tạo nhiều câu (30–50 câu):** Chia đợt nhỏ 8 câu/đợt (<=60k ký tự/đợt), tăng `maxOutputTokens` lên `16384`, tự cứu JSON nếu AI cắt cụt, tự thử lại tối đa 3 lần kèm đếm ngược khi gặp 429/lỗi mạng, lưu dần bản nháp sau mỗi đợt, có nút **⏹ Dừng** và **▶ Tạo tiếp phần còn lại** không mất câu đã sinh.
+- **Thi thử & Giải thích chi tiết sau khi kết thúc bài:** Mặc định chế độ **Thi thử** (ẩn đáp án/giải thích trong lúc làm), sau khi nộp bài hiển thị bảng đánh giá điểm yếu theo thang Bloom, bộ lọc xem lại (`Tất cả / Câu sai / Câu đúng / Cắm cờ`), hiện đủ các phương án A–D tô màu trực quan kèm hộp **💡 Giải thích kết quả**, trích dẫn trang và nút xuất báo cáo kết quả Word (`.doc`).

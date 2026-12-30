@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>PDF Quiz Studio v1.1 — Tạo & Tùy Biến Đề Trắc Nghiệm Từ PDF</title>
+  <title>PDF Quiz Studio v1.2 — Tạo & Tùy Biến Đề Trắc Nghiệm Từ PDF</title>
   <meta name="theme-color" content="#0f172a">
   <meta name="description" content="Web app nhẹ chạy trên GitHub Pages giúp trích xuất PDF, tùy biến chuẩn đề trắc nghiệm khoa học, ôn tập và xuất đề thi.">
   <link rel="manifest" href="manifest.json">
@@ -171,7 +171,7 @@
             <div class="api-note" id="apiKeyNotice"></div>
             <label class="chk" style="margin-bottom:7px">
               <input type="checkbox" id="optAutoBatch" checked>
-              Tự động chia đợt sinh đề (10–12 câu/đợt) khi PDF dài hoặc tạo nhiều câu — chống cắt cụt JSON &amp; quá tải token
+              Tự động chia đợt nhỏ (8 câu/đợt), tự thử lại khi 429 &amp; lưu dần từng đợt — không mất câu nếu gián đoạn
             </label>
             <label class="chk" style="margin-bottom:10px">
               <input type="checkbox" id="sendRawPdf">
@@ -257,8 +257,8 @@
             <label class="field">
               <span>Chế độ làm bài</span>
               <select id="playMode">
-                <option value="practice" selected>📖 Ôn tập (Xem ngay đáp án + giải thích + trích dẫn trang)</option>
-                <option value="exam">⏱️ Thi thử (Đếm ngược, nộp bài mới chấm &amp; phân tích lỗ hổng)</option>
+                <option value="exam" selected>⏱️ Thi thử (Ẩn đáp án lúc làm · Chấm điểm &amp; giải thích chi tiết sau khi kết thúc bài)</option>
+                <option value="practice">📖 Ôn tập (Xem ngay đáp án + giải thích + trích dẫn từng câu)</option>
               </select>
             </label>
             <label class="field">
@@ -289,6 +289,7 @@
               </div>
             </div>
 
+            <div id="examModeHint" class="exam-hint" hidden>🔒 Chế độ Thi thử: Đáp án và giải thích chi tiết sẽ hiển thị đầy đủ sau khi bạn nộp bài.</div>
             <div id="qStem" class="q-stem"></div>
             <div id="qOptions" class="q-options"></div>
             <div id="qFeedback" class="feedback-box" hidden></div>
@@ -304,7 +305,7 @@
 
           <aside class="card quiz-nav-card">
             <div class="card-head">
-              <h3>Bản đồ câu hỏi</h3>
+              <div><h3>Bản đồ câu hỏi</h3><div id="qAnsweredStat" class="small-muted">Đã làm: 0/0</div></div>
               <button id="btnQuitQuiz" class="btn-ghost sm">Thoát</button>
             </div>
             <div id="qGrid" class="q-grid"></div>

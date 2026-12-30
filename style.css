@@ -480,3 +480,97 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); bo
   body { background: #fff; color: #000; }
   .card, .q-edit-card { box-shadow: none; border: 1px solid #ccc; }
 }
+
+
+/* v1.2: Progress bar, exam hint & rich post-exam explanation review */
+.prog-bar-wrap {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  margin: 8px 0;
+}
+.prog-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--ok));
+  transition: width 0.3s ease;
+}
+.exam-hint {
+  font-size: 0.84rem;
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  padding: 7px 11px;
+  margin-bottom: 10px;
+}
+.review-filters {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 12px 0 14px;
+}
+.filter-btn {
+  background: var(--surface-2);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 6px 13px;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+.filter-btn.active {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+.review-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0;
+}
+.rev-opt {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 0.9rem;
+}
+.rev-opt.is-right {
+  border-color: var(--ok);
+  background: var(--ok-bg);
+}
+.rev-opt.is-wrong-pick {
+  border-color: var(--bad);
+  background: var(--bad-bg);
+}
+.rev-opt-badge {
+  flex: 0 0 auto;
+  font-size: 0.78rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.rev-explain {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border-left: 3px solid var(--accent);
+  font-size: 0.91rem;
+}
+.analysis-banner {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--gold);
+  margin-bottom: 14px;
+  font-size: 0.92rem;
+}

@@ -5,7 +5,8 @@
     LIB: "pdfquiz_library_v1",
     SETTINGS: "pdfquiz_settings_v1",
     PRESETS: "pdfquiz_presets_v1",
-    THEME: "pdfquiz_theme_v1"
+    THEME: "pdfquiz_theme_v1",
+    DRAFT: "pdfquiz_draft_v1"
   };
 
   const DEFAULT_PRESETS = [
@@ -63,7 +64,9 @@
     library: loadJson(STORAGE_KEYS.LIB, []),
     settings: loadJson(STORAGE_KEYS.SETTINGS, { apiKey: "", model: "gemini-3.5-flash-lite", customModel: "" }),
     presets: loadJson(STORAGE_KEYS.PRESETS, DEFAULT_PRESETS),
-    runner: null        // active exam/practice session
+    runner: null,       // active exam/practice session
+    genJob: null,       // resumable batch generation state
+    cancelGen: false
   };
 
   function loadJson(key, fallback) {
@@ -108,6 +111,10 @@
     }
     renderPresets();
     renderApiNotice();
+    const draft = loadJson(STORAGE_KEYS.DRAFT, null);
+    if (draft && Array.isArray(draft.questions) && draft.questions.length) {
+      state.currentQuiz = draft;
+    }
     renderLibrary();
     updateBadges();
   }
@@ -211,7 +218,7 @@
     });
 
     // Actions
-    $("#btnGenApi").addEventListener("click", generateWithGeminiApi);
+    $("#btnGenApi").addEventListener("click", () => generateWithGeminiApi(false));
     $("#btnCopyPromptOnly").addEventListener("click", () => copyPrompt(true));
     $("#btnCopyPromptNoText").addEventListener("click", () => copyPrompt(false));
     $("#btnImportPastedJson").addEventListener("click", importFromPastedJson);
@@ -443,6 +450,48 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
     }
   }
 
+  function salvageTruncatedQuestions(raw) {
+    // Recover complete question objects even if AI output was truncated mid-JSON
+    const s = String(raw || "");
+    const qKeyIdx = s.search(/"questions"\s*:\s*\[/i);
+    const startIdx = qKeyIdx !== -1 ? s.indexOf("[", qKeyIdx) : s.indexOf("[");
+    if (startIdx === -1) return null;
+    const recovered = [];
+    let depth = 0;
+    let inStr = false;
+    let escaped = false;
+    let objStart = -1;
+    for (let i = startIdx + 1; i < s.length; i++) {
+      const ch = s[i];
+      if (inStr) {
+        if (escaped) { escaped = false; continue; }
+        if (ch === "\\") { escaped = true; continue; }
+        if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') { inStr = true; continue; }
+      if (ch === "{") {
+        if (depth === 0) objStart = i;
+        depth += 1;
+      } else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0 && objStart !== -1) {
+          const piece = s.slice(objStart, i + 1);
+          try {
+            const obj = JSON.parse(piece);
+            if (obj && (obj.stem || obj.question) && Array.isArray(obj.options) && obj.options.length >= 2) {
+              recovered.push(obj);
+            }
+          } catch (_) {
+            // skip malformed piece
+          }
+          objStart = -1;
+        }
+      }
+    }
+    return recovered.length ? { questions: recovered } : null;
+  }
+
   function extractJsonBlock(raw) {
     let s = String(raw || "").trim();
     const fenced = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -458,8 +507,15 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
       start = firstBracket;
       end = s.lastIndexOf("]");
     }
-    if (start !== -1 && end > start) s = s.slice(start, end + 1);
-    return JSON.parse(s);
+    const candidate = (start !== -1 && end > start) ? s.slice(start, end + 1) : s;
+    try {
+      return JSON.parse(candidate);
+    } catch (parseErr) {
+      // Attempt salvage if truncated mid-response
+      const salvaged = salvageTruncatedQuestions(s);
+      if (salvaged) return salvaged;
+      throw parseErr;
+    }
   }
 
   function normalizeQuizData(parsed, fallbackTitle) {
@@ -535,72 +591,147 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
     return new Promise((r) => setTimeout(r, ms));
   }
 
-  async function callGeminiOnce(model, apiKey, parts) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts }],
-        generationConfig: {
-          temperature: 0.35,
-          maxOutputTokens: 8192,
-          responseMimeType: "application/json"
-        }
-      })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const msg = data?.error?.message || `Lỗi API (${res.status})`;
-      const err = new Error(msg);
-      err.status = res.status;
-      throw err;
+  async function waitWithCountdown(totalSec, messagePrefix, pct) {
+    for (let sec = totalSec; sec > 0; sec--) {
+      if (state.cancelGen) return false;
+      renderGenProgress(`${messagePrefix} (${sec}s)...`, pct, true);
+      await sleep(1000);
     }
-    const outText = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
-    if (!outText) throw new Error("API không trả về nội dung.");
-    return extractJsonBlock(outText);
+    return !state.cancelGen;
   }
 
-  async function generateWithGeminiApi() {
+  function renderGenProgress(htmlMsg, pct = 0, showStop = false, extraHtml = "") {
+    const prog = $("#genProgress");
+    prog.hidden = false;
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    prog.innerHTML = `
+      <div>${htmlMsg}</div>
+      <div class="prog-bar-wrap"><div class="prog-bar-fill" style="width:${clamped}%"></div></div>
+      <div class="row-between wrap" style="margin-top:6px">
+        <span class="small-muted">Tiến độ: <b>${clamped}%</b></span>
+        <div class="row-gap wrap">
+          ${showStop ? `<button type="button" id="btnStopGen" class="btn-ghost sm">⏹ Dừng (giữ câu đã tạo)</button>` : ""}
+          ${extraHtml}
+        </div>
+      </div>
+    `;
+    const stopBtn = $("#btnStopGen");
+    if (stopBtn) {
+      stopBtn.addEventListener("click", () => {
+        state.cancelGen = true;
+        stopBtn.disabled = true;
+        stopBtn.textContent = "⏳ Đang dừng...";
+      });
+    }
+  }
+
+  function parseRetryDelaySec(errMsg, attempt) {
+    const m = String(errMsg || "").match(/retry(?:\s+in)?\s+(\d+(?:\.\d+)?)\s*s/i);
+    if (m) return Math.min(65, Math.max(8, Math.ceil(Number(m[1])) + 2));
+    return [15, 30, 50][Math.min(attempt, 2)];
+  }
+
+  async function callGeminiOnce(model, apiKey, parts) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 95000);
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          contents: [{ role: "user", parts }],
+          generationConfig: {
+            temperature: 0.35,
+            maxOutputTokens: 16384,
+            responseMimeType: "application/json"
+          }
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = data?.error?.message || `Lỗi API (${res.status})`;
+        const err = new Error(msg);
+        err.status = res.status;
+        throw err;
+      }
+      const outText = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
+      if (!outText) throw new Error("API không trả về nội dung.");
+      return extractJsonBlock(outText);
+    } catch (err) {
+      if (err.name === "AbortError") {
+        const tErr = new Error("Hết thời gian chờ phản hồi từ API (95 giây).");
+        tErr.status = 504;
+        throw tErr;
+      }
+      throw err;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+
+  function persistIncrementalQuiz(job) {
+    if (!job.allQuestions.length) return;
+    state.currentQuiz = {
+      id: job.quizId,
+      title: job.title || "Bộ đề trắc nghiệm từ PDF",
+      domain: job.spec.domain,
+      createdAt: job.createdAt,
+      specSummary: `${job.allQuestions.length} câu · ${job.spec.options} phương án · ${job.model}`,
+      questions: [...job.allQuestions]
+    };
+    saveJson(STORAGE_KEYS.DRAFT, state.currentQuiz);
+    updateBadges();
+  }
+
+  async function generateWithGeminiApi(resumeMode = false) {
     const apiKey = (state.settings.apiKey || "").trim();
     if (!apiKey) {
       toast("Chưa có Gemini API Key. Hãy nhập trong mục ⚙️ Cài đặt hoặc chuyển sang tab 'Không cần API'.");
       openSettings();
       return;
     }
-    const useRawPdf = $("#sendRawPdf").checked;
-    const autoBatch = $("#optAutoBatch") ? $("#optAutoBatch").checked : true;
-    const pdfFiles = state.files.filter((f) => f.type === "pdf");
-    const srcText = $("#sourceText").value.trim();
 
-    if (useRawPdf && !pdfFiles.length) {
-      toast("Bạn đã bật gửi PDF gốc nhưng chưa nạp file PDF nào.");
-      return;
-    }
-    if (!useRawPdf && !srcText) {
-      toast("Chưa có nội dung tài liệu nguồn. Hãy nạp file PDF hoặc dán văn bản.");
-      return;
-    }
+    let job;
+    if (resumeMode && state.genJob) {
+      job = state.genJob;
+      job.apiKey = apiKey;
+      job.model = state.settings.model === "custom"
+        ? (state.settings.customModel || "gemini-3.5-flash-lite").trim()
+        : (state.settings.model || "gemini-3.5-flash-lite");
+    } else {
+      const useRawPdf = $("#sendRawPdf").checked;
+      const autoBatch = $("#optAutoBatch") ? $("#optAutoBatch").checked : true;
+      const pdfFiles = state.files.filter((f) => f.type === "pdf");
+      const srcText = $("#sourceText").value.trim();
 
-    const model = state.settings.model === "custom"
-      ? (state.settings.customModel || "gemini-3.5-flash-lite").trim()
-      : (state.settings.model || "gemini-3.5-flash-lite");
+      if (useRawPdf && !pdfFiles.length) {
+        toast("Bạn đã bật gửi PDF gốc nhưng chưa nạp file PDF nào.");
+        return;
+      }
+      if (!useRawPdf && !srcText) {
+        toast("Chưa có nội dung tài liệu nguồn. Hãy nạp file PDF hoặc dán văn bản.");
+        return;
+      }
 
-    const spec = getSpec();
-    const prog = $("#genProgress");
-    prog.hidden = false;
-    $("#btnGenApi").disabled = true;
+      const model = state.settings.model === "custom"
+        ? (state.settings.customModel || "gemini-3.5-flash-lite").trim()
+        : (state.settings.model || "gemini-3.5-flash-lite");
 
-    try {
-      const maxPerBatch = 12;
-      const needBatch = autoBatch && (spec.count > maxPerBatch || (!useRawPdf && srcText.length > 110000));
-      let numBatches = needBatch ? Math.max(Math.ceil(spec.count / maxPerBatch), (!useRawPdf ? Math.ceil(srcText.length / 130000) : 1)) : 1;
-      numBatches = Math.min(numBatches, spec.count, 8);
+      const spec = getSpec();
+      // Safer smaller batches (8 questions/batch & <= 60k chars/batch) to avoid TPM/output truncation
+      const maxPerBatch = 8;
+      const maxCharsPerBatch = 60000;
+      const needBatch = autoBatch && (spec.count > maxPerBatch || (!useRawPdf && srcText.length > maxCharsPerBatch));
+      let numBatches = needBatch
+        ? Math.max(Math.ceil(spec.count / maxPerBatch), (!useRawPdf ? Math.ceil(srcText.length / maxCharsPerBatch) : 1))
+        : 1;
+      numBatches = Math.min(numBatches, spec.count, 12);
 
       const textChunks = useRawPdf ? [] : splitSourceByPages(srcText, numBatches);
       if (!useRawPdf) numBatches = textChunks.length;
 
-      // Distribute spec.count across numBatches
       const counts = [];
       const base = Math.floor(spec.count / numBatches);
       const rem = spec.count % numBatches;
@@ -610,90 +741,188 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
       if (useRawPdf) {
         const firstPdf = pdfFiles[0];
         if (firstPdf.size > 15 * 1024 * 1024) {
-          throw new Error("File PDF lớn hơn 15 MB — hãy tắt chế độ gửi PDF gốc để dùng văn bản trích xuất theo khoảng trang.");
+          toast("File PDF lớn hơn 15 MB — hãy tắt chế độ gửi PDF gốc để dùng văn bản trích xuất.", 4500);
+          return;
         }
         pdfB64 = arrayBufferToBase64(firstPdf.arrayBuffer);
       }
 
-      const allQuestions = [];
-      let detectedTitle = $("#quizTitle").value.trim();
+      job = {
+        quizId: uid("quiz"),
+        title: $("#quizTitle").value.trim(),
+        createdAt: new Date().toISOString(),
+        spec,
+        model,
+        apiKey,
+        useRawPdf,
+        pdfB64,
+        textChunks,
+        counts,
+        numBatches,
+        nextBatch: 0,
+        allQuestions: [],
+        seenStems: new Set()
+      };
+      state.genJob = job;
+    }
 
-      for (let b = 0; b < numBatches; b++) {
-        const batchCount = counts[b];
-        if (batchCount <= 0) continue;
+    state.cancelGen = false;
+    $("#btnGenApi").disabled = true;
 
-        const chunkTxt = useRawPdf ? "" : textChunks[b];
+    try {
+      for (let b = job.nextBatch; b < job.numBatches; b++) {
+        if (state.cancelGen) break;
+        const batchCount = job.counts[b];
+        if (batchCount <= 0) { job.nextBatch = b + 1; continue; }
+
+        const chunkTxt = job.useRawPdf ? "" : (job.textChunks[b] || "");
         const firstPageMatch = chunkTxt.match(/\[Trang (\d+)\]/);
-        const allPageMatches = chunkTxt.match(/\[Trang (\d+)\]/g);
+        const allPageMatches = chunkTxt.match(/\[Trang \d+\]/g);
         const lastPageMatch = allPageMatches ? allPageMatches[allPageMatches.length - 1].match(/\d+/) : null;
         const pageRangeLabel = firstPageMatch && lastPageMatch
           ? `Trang ${firstPageMatch[1]}–${lastPageMatch[0]}`
-          : `Phần ${b + 1}/${numBatches}`;
+          : `Phần ${b + 1}/${job.numBatches}`;
 
-        prog.textContent = numBatches > 1
-          ? `⏳ Đang tạo đợt ${b + 1}/${numBatches} (${batchCount} câu · ${pageRangeLabel}) bằng ${model}...`
-          : `⏳ Đang gửi yêu cầu tới ${model} để biên soạn ${batchCount} câu hỏi chuẩn...`;
+        const pctStart = Math.round((job.allQuestions.length / job.spec.count) * 100);
+        renderGenProgress(
+          job.numBatches > 1
+            ? `⏳ Đang tạo đợt <b>${b + 1}/${job.numBatches}</b> (${batchCount} câu · ${pageRangeLabel}) bằng <code>${esc(job.model)}</code>... (đã lưu ${job.allQuestions.length}/${job.spec.count} câu)`
+            : `⏳ Đang gửi yêu cầu tới <code>${esc(job.model)}</code> để biên soạn ${batchCount} câu hỏi chuẩn...`,
+          pctStart,
+          true
+        );
 
-        const batchNote = numBatches > 1
-          ? `Đây là đợt ${b + 1}/${numBatches} (${pageRangeLabel}). Tập trung khai thác kiến thức trọng tâm trong phần này, tránh trùng lặp ý.`
+        const batchNote = job.numBatches > 1
+          ? `Đây là đợt ${b + 1}/${job.numBatches} (${pageRangeLabel}). Tập trung khai thác kiến thức trọng tâm trong phần này, câu hỏi độc lập và không trùng ý.`
           : "";
 
         const parts = [];
-        if (useRawPdf) {
-          parts.push({ inline_data: { mime_type: "application/pdf", data: pdfB64 } });
+        if (job.useRawPdf) {
+          parts.push({ inline_data: { mime_type: "application/pdf", data: job.pdfB64 } });
           parts.push({ text: buildPrompt(false, batchCount, null, batchNote) });
         } else {
-          // Guard single-chunk size
-          const safeChunk = chunkTxt.length > 160000 ? chunkTxt.slice(0, 160000) : chunkTxt;
+          const safeChunk = chunkTxt.length > 75000 ? chunkTxt.slice(0, 75000) : chunkTxt;
           parts.push({ text: buildPrompt(true, batchCount, safeChunk, batchNote) });
         }
 
-        let parsed;
-        try {
-          parsed = await callGeminiOnce(model, apiKey, parts);
-        } catch (err) {
-          if (err.status === 429) {
-            prog.textContent = `⏳ Chạm giới hạn tốc độ API (429). Tự động chờ 12 giây rồi thử lại đợt ${b + 1}/${numBatches}...`;
-            await sleep(12000);
-            parsed = await callGeminiOnce(model, apiKey, parts);
-          } else {
-            throw err;
+        // Up to 3 retries per batch for transient errors (429 / 5xx / timeout / JSON)
+        let parsed = null;
+        let lastErr = null;
+        const maxRetries = 3;
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
+          if (state.cancelGen) break;
+          try {
+            parsed = await callGeminiOnce(job.model, job.apiKey, parts);
+            lastErr = null;
+            break;
+          } catch (err) {
+            lastErr = err;
+            const isFatal = err.status === 400 || err.status === 401 || err.status === 403 || err.status === 404
+              || /no longer available|invalid api key|not found|deprecated/i.test(err.message || "");
+            if (isFatal || attempt === maxRetries) break;
+
+            const waitSec = err.status === 429
+              ? parseRetryDelaySec(err.message, attempt)
+              : [4, 9, 16][attempt];
+            const reason = err.status === 429
+              ? "Chạm giới hạn tốc độ API (429)"
+              : `Lỗi tạm thời (${err.status || "JSON/Mạng"})`;
+            const okToContinue = await waitWithCountdown(
+              waitSec,
+              `⏳ ${reason} ở đợt ${b + 1}/${job.numBatches} — tự động thử lại lần ${attempt + 1}/${maxRetries} sau`,
+              pctStart
+            );
+            if (!okToContinue) break;
           }
         }
 
-        const norm = normalizeQuizData(parsed, detectedTitle);
-        if (!detectedTitle && norm.title) detectedTitle = norm.title;
-        allQuestions.push(...norm.questions);
+        if (state.cancelGen) break;
+        if (lastErr) throw lastErr;
 
-        if (b < numBatches - 1) {
-          prog.textContent = `✅ Xong đợt ${b + 1}/${numBatches} (đã có ${allQuestions.length}/${spec.count} câu). Đang chuẩn bị đợt tiếp theo...`;
-          await sleep(1800);
+        const norm = normalizeQuizData(parsed, job.title);
+        if (!job.title && norm.title) job.title = norm.title;
+
+        // Deduplicate by normalized stem prefix
+        for (const q of norm.questions) {
+          const key = q.stem.toLowerCase().replace(/\s+/g, " ").slice(0, 90);
+          if (!job.seenStems.has(key)) {
+            job.seenStems.add(key);
+            job.allQuestions.push(q);
+          }
+        }
+
+        job.nextBatch = b + 1;
+        persistIncrementalQuiz(job);
+
+        const pctNow = Math.round((job.allQuestions.length / job.spec.count) * 100);
+        if (b < job.numBatches - 1) {
+          const okPause = await waitWithCountdown(
+            3,
+            `✅ Đã lưu đợt ${b + 1}/${job.numBatches} (tổng ${job.allQuestions.length}/${job.spec.count} câu). Chờ nhịp API trước đợt kế tiếp`,
+            pctNow
+          );
+          if (!okPause) break;
         }
       }
 
-      if (!allQuestions.length) throw new Error("Không tạo được câu hỏi nào.");
-      state.currentQuiz = {
-        id: uid("quiz"),
-        title: detectedTitle || "Bộ đề trắc nghiệm từ PDF",
-        domain: spec.domain,
-        createdAt: new Date().toISOString(),
-        specSummary: `${allQuestions.length} câu · ${spec.options} phương án · ${model}`,
-        questions: allQuestions
-      };
-      updateBadges();
-      prog.textContent = `✅ Đã tạo thành công ${allQuestions.length} câu hỏi chuẩn (${numBatches} đợt)!`;
-      toast(`Tạo xong ${allQuestions.length} câu hỏi!`);
+      // Check if user cancelled early
+      if (state.cancelGen) {
+        const remain = Math.max(0, job.spec.count - job.allQuestions.length);
+        const pct = Math.round((job.allQuestions.length / job.spec.count) * 100);
+        renderGenProgress(
+          `⏹ <b>Đã tạm dừng.</b> Đã tự động giữ lại <b>${job.allQuestions.length}/${job.spec.count} câu</b> đã tạo thành công.`,
+          pct,
+          false,
+          `${remain > 0 ? `<button type="button" id="btnResumeGen" class="btn-primary sm">▶ Tạo tiếp phần còn lại</button>` : ""}
+           ${job.allQuestions.length ? `<button type="button" id="btnUsePartial" class="btn-secondary sm">✏️ Dùng ngay ${job.allQuestions.length} câu</button>` : ""}`
+        );
+        bindPartialButtons();
+        return;
+      }
+
+      // Finished all batches!
+      if (!job.allQuestions.length) throw new Error("Không tạo được câu hỏi nào.");
+      persistIncrementalQuiz(job);
+      state.genJob = null;
+      renderGenProgress(
+        `✅ <b>Hoàn tất!</b> Đã tạo thành công <b>${job.allQuestions.length} câu hỏi</b> (${job.numBatches} đợt) và lưu bản nháp tự động.`,
+        100,
+        false
+      );
+      toast(`Tạo xong ${job.allQuestions.length} câu hỏi!`);
       switchView("editor");
     } catch (err) {
       console.error(err);
       const isModelErr = /model|no longer available|not found|deprecated/i.test(err.message || "");
-      prog.innerHTML = `❌ <b>Lỗi:</b> ${esc(err.message)}${isModelErr ? `<div style="margin-top:8px"><button type="button" class="btn-secondary sm" id="btnQuickFixModel">⚙️ Mở Cài đặt &amp; Quét model mới</button></div>` : ""}`;
-      const qBtn = $("#btnQuickFixModel");
-      if (qBtn) qBtn.addEventListener("click", () => { openSettings(); fetchAvailableModels(); });
-      toast("Không tạo được đề: " + err.message, 4500);
+      const got = job.allQuestions.length;
+      const pct = Math.round((got / job.spec.count) * 100);
+      const extraBtns = [
+        got > 0 ? `<button type="button" id="btnResumeGen" class="btn-primary sm">▶ Tạo tiếp từ đợt ${job.nextBatch + 1}/${job.numBatches}</button>` : "",
+        got > 0 ? `<button type="button" id="btnUsePartial" class="btn-secondary sm">✏️ Dùng ngay ${got} câu đã tạo</button>` : "",
+        isModelErr ? `<button type="button" id="btnQuickFixModel" class="btn-secondary sm">⚙️ Quét model mới</button>` : ""
+      ].filter(Boolean).join("");
+
+      renderGenProgress(
+        `⚠️ <b>Dừng ở đợt ${job.nextBatch + 1}/${job.numBatches}:</b> ${esc(err.message)}`
+        + (got > 0 ? `<br><span class="small-muted">✅ Đã bảo toàn <b>${got} câu</b> ở các đợt trước — bạn có thể bấm Tạo tiếp mà không phải làm lại từ đầu.</span>` : ""),
+        pct,
+        false,
+        extraBtns
+      );
+      bindPartialButtons();
+      toast(got > 0 ? `Đã giữ lại ${got} câu, bấm 'Tạo tiếp' để sinh phần còn thiếu.` : ("Không tạo được đề: " + err.message), 5000);
     } finally {
       $("#btnGenApi").disabled = false;
     }
+  }
+
+  function bindPartialButtons() {
+    const rBtn = $("#btnResumeGen");
+    if (rBtn) rBtn.addEventListener("click", () => generateWithGeminiApi(true));
+    const uBtn = $("#btnUsePartial");
+    if (uBtn) uBtn.addEventListener("click", () => switchView("editor"));
+    const qBtn = $("#btnQuickFixModel");
+    if (qBtn) qBtn.addEventListener("click", () => { openSettings(); fetchAvailableModels(); });
   }
 
   function importFromPastedJson() {
@@ -1028,8 +1257,11 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
     $("#btnPrevQ").addEventListener("click", () => gotoQ(state.runner.index - 1));
     $("#btnNextQ").addEventListener("click", () => gotoQ(state.runner.index + 1));
     $("#btnFlagQ").addEventListener("click", toggleFlagCurrent);
-    $("#btnSubmitExam").addEventListener("click", finishQuizSession);
+    $("#btnSubmitExam").addEventListener("click", () => finishQuizSession(false));
     $("#btnQuitQuiz").addEventListener("click", () => {
+      if (state.runner && !state.runner.finished && state.runner.answers.some((a) => a !== null)) {
+        if (!confirm("Thoát phiên làm bài hiện tại?")) return;
+      }
       stopTimer();
       state.runner = null;
       renderQuizSetup();
@@ -1064,6 +1296,13 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
     return a;
   }
 
+  function formatDuration(sec) {
+    const s = Math.max(0, Math.round(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  }
+
   function startQuizSession(subsetQuestions) {
     const qz = state.currentQuiz;
     if (!qz || !qz.questions.length) return;
@@ -1092,8 +1331,11 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
       flags: Array(list.length).fill(false),
       index: 0,
       finished: false,
+      startedAt: Date.now(),
+      elapsedSec: 0,
       secLeft: mins * 60,
-      timerId: null
+      timerId: null,
+      reviewFilter: "all"
     };
 
     $("#quizSetupCard").hidden = true;
@@ -1108,8 +1350,8 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
         state.runner.secLeft -= 1;
         updateTimerDisplay();
         if (state.runner.secLeft <= 0) {
-          toast("Hết giờ làm bài! Hệ thống tự động chấm điểm.");
-          finishQuizSession();
+          toast("Hết giờ làm bài! Hệ thống tự động chấm điểm & hiển thị giải thích.");
+          finishQuizSession(true);
         }
       }, 1000);
     } else {
@@ -1126,10 +1368,7 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
   }
 
   function updateTimerDisplay() {
-    const s = Math.max(0, state.runner.secLeft);
-    const m = Math.floor(s / 60);
-    const r = s % 60;
-    $("#qTimer").textContent = `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+    $("#qTimer").textContent = formatDuration(state.runner.secLeft);
   }
 
   function gotoQ(newIdx) {
@@ -1158,6 +1397,10 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
     lvEl.textContent = lvText[q.level] || "Vận dụng";
     lvEl.className = `tag ${q.level || "medium"}`;
     $("#btnFlagQ").textContent = r.flags[r.index] ? "🚩 Đã cắm cờ" : "🚩 Cắm cờ";
+    $("#examModeHint").hidden = r.mode !== "exam";
+
+    const doneCount = r.answers.filter((a) => a !== null).length;
+    $("#qAnsweredStat").textContent = `Đã làm: ${doneCount}/${r.questions.length}`;
 
     $("#qStem").textContent = q.stem;
     const lockedPractice = r.mode === "practice" && picked !== null;
@@ -1214,20 +1457,41 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
     $$("#qGrid .q-dot").forEach((b) => b.addEventListener("click", () => gotoQ(Number(b.dataset.gi))));
   }
 
-  function finishQuizSession() {
+  function finishQuizSession(autoSubmit = false) {
     const r = state.runner;
     if (!r) return;
+    const unanswered = r.answers.filter((a) => a === null).length;
+    if (!autoSubmit && r.mode === "exam" && unanswered > 0) {
+      if (!confirm(`Bạn còn ${unanswered}/${r.questions.length} câu chưa chọn đáp án. Bạn vẫn muốn nộp bài và xem giải thích chi tiết?`)) {
+        return;
+      }
+    }
     stopTimer();
     r.finished = true;
+    r.elapsedSec = Math.max(1, Math.round((Date.now() - r.startedAt) / 1000));
+    r.reviewFilter = "all";
 
+    $("#quizRunner").hidden = true;
+    $("#quizResult").hidden = false;
+    renderQuizResult();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function renderQuizResult() {
+    const r = state.runner;
+    if (!r) return;
     const letters = ["A", "B", "C", "D", "E"];
+    const lvLabel = { easy: "Nhớ / Hiểu", medium: "Vận dụng", hard: "Phân tích" };
+
     let correct = 0;
+    let skipped = 0;
     const wrongList = [];
     const byLevel = { easy: [0, 0], medium: [0, 0], hard: [0, 0] };
 
     r.questions.forEach((q, i) => {
       const lv = byLevel[q.level] ? q.level : "medium";
       byLevel[lv][1] += 1;
+      if (r.answers[i] === null) skipped += 1;
       if (r.answers[i] === q.answer) {
         correct += 1;
         byLevel[lv][0] += 1;
@@ -1236,17 +1500,50 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
       }
     });
 
-    const pct = Math.round((correct / r.questions.length) * 100);
-    const score10 = ((correct / r.questions.length) * 10).toFixed(1);
+    const total = r.questions.length;
+    const wrongCount = total - correct;
+    const flagCount = r.flags.filter(Boolean).length;
+    const pct = Math.round((correct / total) * 100);
+    const score10 = ((correct / total) * 10).toFixed(1);
 
-    $("#quizRunner").hidden = true;
+    // Evaluate weakest Bloom level
+    const weakNotes = [];
+    for (const [lv, [okCnt, totCnt]] of Object.entries(byLevel)) {
+      if (totCnt > 0 && (okCnt / totCnt) < 0.7) {
+        weakNotes.push(`${lvLabel[lv]} (${okCnt}/${totCnt})`);
+      }
+    }
+    const gradeMsg = pct >= 90
+      ? "🏆 Xuất sắc! Bạn nắm rất vững nội dung tài liệu."
+      : pct >= 75
+        ? "👍 Khá tốt! Hãy xem lại giải thích các câu sai để chốt kiến thức."
+        : pct >= 50
+          ? "📘 Đạt mức trung bình — nên đọc kỹ phần giải thích và trích dẫn trang ở các câu sai."
+          : "⚠️ Chưa đạt — hãy xem kỹ giải thích từng câu bên dưới và bấm 'Làm lại các câu sai'.";
+
+    const analysisMsg = weakNotes.length
+      ? `${gradeMsg} Nhóm câu cần ưu tiên ôn lại: <b>${weakNotes.join(", ")}</b>.`
+      : `${gradeMsg} Tỷ lệ đúng đồng đều ở mọi mức tư duy.`;
+
+    const filter = r.reviewFilter || "all";
+    const indexedItems = r.questions.map((q, i) => ({
+      q, i,
+      picked: r.answers[i],
+      isOk: r.answers[i] === q.answer,
+      isFlag: r.flags[i]
+    })).filter((it) => {
+      if (filter === "wrong") return !it.isOk;
+      if (filter === "correct") return it.isOk;
+      if (filter === "flag") return it.isFlag;
+      return true;
+    });
+
     const resEl = $("#quizResult");
-    resEl.hidden = false;
     resEl.innerHTML = `
       <div class="score-hero">
         <div>
-          <div class="small-muted">${esc(r.title)}</div>
-          <div class="score-big">${correct}/${r.questions.length} câu đúng (${score10} điểm · ${pct}%)</div>
+          <div class="small-muted">${esc(r.title)} · Thời gian: <b>${formatDuration(r.elapsedSec)}</b>${skipped ? ` · Bỏ trống: <b>${skipped}</b>` : ""}</div>
+          <div class="score-big">${correct}/${total} câu đúng (${score10} điểm · ${pct}%)</div>
           <div class="small-muted" style="margin-top:6px">
             Nhớ/Hiểu: <b>${byLevel.easy[0]}/${byLevel.easy[1]}</b> ·
             Vận dụng: <b>${byLevel.medium[0]}/${byLevel.medium[1]}</b> ·
@@ -1256,33 +1553,101 @@ Chỉ trả về duy nhất một khối JSON hợp lệ (không thêm lời bì
         <div class="row-gap wrap">
           ${wrongList.length ? `<button id="btnRetryWrong" class="btn-primary">🔁 Làm lại ${wrongList.length} câu sai</button>` : ""}
           <button id="btnRetryAll" class="btn-secondary">↻ Làm lại toàn bộ</button>
+          <button id="btnExportResultDoc" class="btn-ghost">📄 Xuất bài làm &amp; giải thích (.doc)</button>
           <button id="btnBackSetup" class="btn-ghost">Cấu hình lại</button>
         </div>
       </div>
 
-      <h3>Xem lại chi tiết từng câu</h3>
-      ${r.questions.map((q, i) => {
-        const picked = r.answers[i];
-        const ok = picked === q.answer;
-        return `<div class="review-item ${ok ? "ok" : "bad"}">
+      <div class="analysis-banner">📊 <b>Đánh giá tổng kết:</b> ${analysisMsg}</div>
+
+      <div class="row-between wrap">
+        <h3>💡 Giải thích chi tiết từng câu sau khi kết thúc bài</h3>
+        <div class="review-filters">
+          <button class="filter-btn ${filter === "all" ? "active" : ""}" data-rf="all">Tất cả (${total})</button>
+          <button class="filter-btn ${filter === "wrong" ? "active" : ""}" data-rf="wrong">❌ Câu sai (${wrongCount})</button>
+          <button class="filter-btn ${filter === "correct" ? "active" : ""}" data-rf="correct">✅ Câu đúng (${correct})</button>
+          ${flagCount ? `<button class="filter-btn ${filter === "flag" ? "active" : ""}" data-rf="flag">🚩 Cắm cờ (${flagCount})</button>` : ""}
+        </div>
+      </div>
+
+      ${indexedItems.length ? indexedItems.map(({ q, i, picked, isOk, isFlag }) => `
+        <div class="review-item ${isOk ? "ok" : "bad"}">
           <div class="row-between wrap">
-            <b>Câu ${i + 1}. ${esc(q.stem)}</b>
-            <span class="tag ${ok ? "easy" : "hard"}">${ok ? "Đúng" : "Sai"}</span>
+            <div class="row-gap wrap">
+              <span class="tag accent">Câu ${i + 1}</span>
+              <span class="tag ${q.level || "medium"}">${lvLabel[q.level] || "Vận dụng"}</span>
+              ${isFlag ? `<span class="tag">🚩 Cắm cờ</span>` : ""}
+            </div>
+            <span class="tag ${isOk ? "easy" : "hard"}">${isOk ? "✅ Chính xác" : (picked === null ? "⚪ Chưa chọn" : "❌ Chọn sai")}</span>
           </div>
-          <div class="small-muted" style="margin-top:6px">
-            Bạn chọn: <b>${picked !== null ? `${letters[picked]}. ${esc(q.options[picked])}` : "(Chưa chọn)"}</b><br>
-            Đáp án đúng: <b>${letters[q.answer]}. ${esc(q.options[q.answer])}</b>
+
+          <div style="font-weight:700;margin-top:8px;white-space:pre-wrap">${esc(q.stem)}</div>
+
+          <div class="review-opts">
+            ${q.options.map((opt, oi) => {
+              const isRight = oi === q.answer;
+              const isWrongPick = oi === picked && !isRight;
+              let cls = "rev-opt";
+              if (isRight) cls += " is-right";
+              else if (isWrongPick) cls += " is-wrong-pick";
+              let badge = "";
+              if (isRight && oi === picked) badge = "✅ Bạn chọn · Đúng";
+              else if (isRight) badge = "✅ Đáp án đúng";
+              else if (isWrongPick) badge = "❌ Bạn đã chọn";
+              return `<div class="${cls}">
+                <span><b>${letters[oi] || oi + 1}.</b> ${esc(opt)}</span>
+                ${badge ? `<span class="rev-opt-badge">${badge}</span>` : ""}
+              </div>`;
+            }).join("")}
           </div>
-          ${q.explanation ? `<div style="margin-top:6px;font-size:0.9rem">${esc(q.explanation)}</div>` : ""}
-          ${q.source_ref ? `<div class="small-muted" style="margin-top:4px">📖 ${esc(q.source_ref)}</div>` : ""}
-        </div>`;
-      }).join("")}
+
+          <div class="rev-explain">
+            <b>💡 Giải thích kết quả:</b> ${esc(q.explanation || "Câu hỏi này chưa có lời giải thích chi tiết (bạn có thể bổ sung trong tab Duyệt & Sửa đề).")}
+            ${q.source_ref ? `<div class="small-muted" style="margin-top:6px">📖 <b>Trích dẫn nguồn:</b> ${esc(q.source_ref)}</div>` : ""}
+          </div>
+        </div>
+      `).join("") : `<div class="empty-state">Không có câu hỏi nào trong mục lọc này.</div>`}
     `;
 
+    resEl.querySelectorAll("[data-rf]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        r.reviewFilter = btn.dataset.rf;
+        renderQuizResult();
+      });
+    });
     const btnW = $("#btnRetryWrong");
     if (btnW) btnW.addEventListener("click", () => startQuizSession(wrongList));
     $("#btnRetryAll").addEventListener("click", () => startQuizSession(null));
+    $("#btnExportResultDoc").addEventListener("click", exportExamResultDoc);
     $("#btnBackSetup").addEventListener("click", () => { state.runner = null; renderQuizSetup(); });
+  }
+
+  function exportExamResultDoc() {
+    const r = state.runner;
+    if (!r) return;
+    const letters = ["A", "B", "C", "D", "E"];
+    const correct = r.questions.filter((q, i) => r.answers[i] === q.answer).length;
+    const score10 = ((correct / r.questions.length) * 10).toFixed(1);
+    const body = r.questions.map((q, i) => {
+      const picked = r.answers[i];
+      const ok = picked === q.answer;
+      return `<div style="margin-bottom:14px;padding:8px;border:1px solid #ccc">
+        <p><b>Câu ${i + 1} (${ok ? "ĐÚNG" : "SAI"}):</b> ${esc(q.stem)}</p>
+        <p>Bạn chọn: <b>${picked !== null ? `${letters[picked]}. ${esc(q.options[picked])}` : "(Bỏ trống)"}</b><br>
+        Đáp án đúng: <b>${letters[q.answer]}. ${esc(q.options[q.answer])}</b></p>
+        <p><b>Giải thích:</b> ${esc(q.explanation || "")} ${q.source_ref ? `<i>(${esc(q.source_ref)})</i>` : ""}</p>
+      </div>`;
+    }).join("");
+    const docHtml = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><style>
+      body{font-family:"Times New Roman",serif;font-size:12.5pt;line-height:1.45;color:#111}
+      h1{font-size:16pt;text-align:center}
+    </style></head><body>
+      <h1>KẾT QUẢ &amp; GIẢI THÍCH CHI TIẾT</h1>
+      <p style="text-align:center"><b>${esc(r.title)}</b><br>Điểm: <b>${correct}/${r.questions.length} (${score10} điểm)</b> · Thời gian: ${formatDuration(r.elapsedSec)}</p>
+      ${body}
+    </body></html>`;
+    downloadFile(`ket-qua-${slugify(r.title)}.doc`, "\uFEFF" + docHtml, "application/msword;charset=utf-8");
+    toast("Đã xuất file Word kết quả & giải thích chi tiết!");
   }
 
   // ==================== VIEW 4: LIBRARY ====================
